@@ -45,6 +45,11 @@ import (
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=notification.toolkit.fluxcd.io,resources=alerts,verbs=get;list
 // +kubebuilder:rbac:groups=notification.toolkit.fluxcd.io,resources=providers,verbs=get
+// The OTEL notifier reads the Flux objects an event is about, and the ones they
+// are built from or managed by, to correlate spans to their parents.
+// +kubebuilder:rbac:groups=kustomize.toolkit.fluxcd.io,resources=kustomizations,verbs=get
+// +kubebuilder:rbac:groups=helm.toolkit.fluxcd.io,resources=helmreleases,verbs=get
+// +kubebuilder:rbac:groups=source.toolkit.fluxcd.io,resources=buckets;externalartifacts;gitrepositories;helmcharts;ocirepositories,verbs=get
 
 type eventContextKey struct{}
 
@@ -57,6 +62,7 @@ type EventServer struct {
 	port                  string
 	logger                logr.Logger
 	kubeClient            client.Client
+	apiReader             client.Reader
 	noCrossNamespaceRefs  bool
 	exportHTTPPathMetrics bool
 	tokenCache            *cache.TokenCache
@@ -67,7 +73,7 @@ type EventServer struct {
 }
 
 // NewEventServer returns an HTTP server that handles events
-func NewEventServer(port string, logger logr.Logger, kubeClient client.Client,
+func NewEventServer(port string, logger logr.Logger, kubeClient client.Client, apiReader client.Reader,
 	eventRecorder events.Recorder, noCrossNamespaceRefs bool,
 	exportHTTPPathMetrics bool, tokenCache *cache.TokenCache,
 	defaultServiceAccount string,
@@ -76,6 +82,7 @@ func NewEventServer(port string, logger logr.Logger, kubeClient client.Client,
 		port:                  port,
 		logger:                logger.WithName("event-server"),
 		kubeClient:            kubeClient,
+		apiReader:             apiReader,
 		Recorder:              eventRecorder,
 		noCrossNamespaceRefs:  noCrossNamespaceRefs,
 		exportHTTPPathMetrics: exportHTTPPathMetrics,
