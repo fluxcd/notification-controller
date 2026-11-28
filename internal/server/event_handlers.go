@@ -497,12 +497,12 @@ func extractAuthFromSecret(ctx context.Context, secret *corev1.Secret) ([]notifi
 	authMethods, err := secrets.AuthMethodsFromSecret(ctx, secret)
 	if err == nil && authMethods != nil {
 		if authMethods.HasTokenAuth() {
-			options = append(options, notifier.WithToken(string(authMethods.Token)))
+			options = append(options, notifier.WithToken(strings.TrimSpace(string(authMethods.Token))))
 		}
 		if authMethods.HasBasicAuth() {
 			options = append(options,
-				notifier.WithUsername(authMethods.Basic.Username),
-				notifier.WithPassword(authMethods.Basic.Password),
+				notifier.WithUsername(strings.TrimSpace(authMethods.Basic.Username)),
+				notifier.WithPassword(strings.TrimSpace(authMethods.Basic.Password)),
 			)
 		}
 	}

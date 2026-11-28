@@ -23,6 +23,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -1039,6 +1040,77 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 	}
 	g.Expect(b.Post(t.Context(), event)).To(Succeed())
 	g.Expect(authHeaders).To(ConsistOf("Bearer "+secretToken, "Bearer "+secretToken))
+}
+
+func TestCreateNotifierTrimsSecretCredentials(t *testing.T) {
+	tests := []struct {
+		name         string
+		providerType string
+		secretData   map[string][]byte
+		wantAuth     string
+	}{
+		{
+			name:         "token with a trailing newline",
+			providerType: apiv1.SlackProvider,
+			secretData:   map[string][]byte{"token": []byte("test-token\n")},
+			wantAuth:     "Bearer test-token",
+		},
+		{
+			name:         "basic auth with surrounding whitespace",
+			providerType: apiv1.AlertManagerProvider,
+			secretData: map[string][]byte{
+				"username": []byte(" test-user\n"),
+				"password": []byte("test-password\n"),
+			},
+			wantAuth: "Basic " + base64.StdEncoding.EncodeToString([]byte("test-user:test-password")),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			var gotAuth string
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer ts.Close()
+
+			secret := &corev1.Secret{
+				Name: "credentials",
+				Data: tt.secretData,
+			}
+			provider := apiv1.Provider{
+				Spec: apiv1.ProviderSpec{
+					Type:      tt.providerType,
+					Address:   ts.URL,
+					SecretRef: &meta.LocalObjectReference{Name: secret.Name},
+				},
+			}
+
+			kubeClient := fakeclient.NewClientBuilder().WithObjects(secret).Build()
+			eventServer := EventServer{kubeClient: kubeClient}
+			params, err := eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
+			g.Expect(err).ToNot(HaveOccurred())
+			n, err := params.createNotifier(context.TODO())
+			g.Expect(err).ToNot(HaveOccurred())
+
+			event := eventv1.Event{
+				Severity: eventv1.EventSeverityError,
+				InvolvedObject: corev1.ObjectReference{
+					Kind:      "Kustomization",
+					Name:      "gitops-system",
+					Namespace: "flux-system",
+				},
+				Message:             "reconciliation failed",
+				Reason:              "ReconciliationFailed",
+				ReportingController: "kustomize-controller",
+			}
+			g.Expect(n.Post(t.Context(), event)).To(Succeed())
+			g.Expect(gotAuth).To(Equal(tt.wantAuth))
+		})
+	}
 }
 
 func TestPrepareNotifierChangeRequestComment(t *testing.T) {
