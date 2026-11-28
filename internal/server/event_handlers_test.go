@@ -2360,3 +2360,29 @@ func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractAuthFromSecretTrimsWhitespace(t *testing.T) {
+	g := NewWithT(t)
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "auth", Namespace: "default"},
+		Data: map[string][]byte{
+			"token":    []byte("  token-value\n"),
+			"username": []byte(" user "),
+			"password": []byte("\tpass\t"),
+		},
+	}
+
+	options, _, err := extractAuthFromSecret(context.Background(), secret)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	n, err := notifier.New(context.Background(), apiv1.AlertManagerProvider,
+		append(options, notifier.WithURL("http://example.com"))...)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	am, ok := n.(*notifier.Alertmanager)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(am.Token).To(Equal("token-value"))
+	g.Expect(am.Username).To(Equal("user"))
+	g.Expect(am.Password).To(Equal("pass"))
+}
