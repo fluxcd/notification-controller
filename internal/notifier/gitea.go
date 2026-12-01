@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"os"
 
-	"code.gitea.io/sdk/gitea"
+	"gitea.dev/sdk"
 	eventv1 "github.com/fluxcd/pkg/apis/event/v1"
 	"github.com/fluxcd/pkg/apis/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -38,12 +38,12 @@ type Gitea struct {
 
 var _ Interface = &Gitea{}
 
-func NewGitea(commitStatus string, opts ...GiteaClientOption) (*Gitea, error) {
-	if commitStatus == "" {
+func NewGitea(ctx context.Context, opts *notifierOptions) (Interface, error) {
+	if opts.CommitStatus == "" {
 		return nil, errors.New("commit status cannot be empty")
 	}
 
-	clientInfo, err := NewGiteaClient(opts...)
+	clientInfo, err := NewGiteaClient(ctx, opts, false)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +51,7 @@ func NewGitea(commitStatus string, opts ...GiteaClientOption) (*Gitea, error) {
 	return &Gitea{
 		Owner:        clientInfo.Owner,
 		Repo:         clientInfo.Repo,
-		CommitStatus: commitStatus,
+		CommitStatus: opts.CommitStatus,
 		Client:       clientInfo.Client,
 		Debug:        os.Getenv("NOTIFIER_GITEA_DEBUG") == "true",
 	}, nil
@@ -82,12 +82,10 @@ func (g *Gitea) Post(ctx context.Context, event eventv1.Event) error {
 	}
 
 	listStatusesOpts := gitea.ListStatusesOption{
-		ListOptions: gitea.ListOptions{
-			Page:     0,
-			PageSize: 50,
-		},
+		Page:     0,
+		PageSize: 50,
 	}
-	statuses, _, err := g.Client.ListStatuses(g.Owner, g.Repo, rev, listStatusesOpts)
+	statuses, _, err := g.Client.ListStatuses(ctx, g.Owner, g.Repo, rev, listStatusesOpts)
 	if err != nil {
 		return fmt.Errorf("could not list commit statuses: %w", err)
 	}
@@ -104,7 +102,7 @@ func (g *Gitea) Post(ctx context.Context, event eventv1.Event) error {
 			"owner", g.Owner, "repo", g.Repo, "event", event, "status", status)
 	}
 
-	st, rsp, err := g.Client.CreateStatus(g.Owner, g.Repo, rev, status)
+	st, rsp, err := g.Client.CreateStatus(ctx, g.Owner, g.Repo, rev, status)
 	if err != nil {
 		if g.Debug {
 			ctrl.Log.Error(err, "gitea create commit failed", "status", status)

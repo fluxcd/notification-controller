@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 
@@ -51,21 +52,21 @@ type IncidentioPayload struct {
 
 // NewIncidentio validates the alert source endpoint URL and token
 // and returns an Incidentio object.
-func NewIncidentio(endpointURL string, proxyURL *url.URL, tlsConfig *tls.Config, token string) (*Incidentio, error) {
-	_, err := url.ParseRequestURI(endpointURL)
+func NewIncidentio(_ context.Context, opts *notifierOptions) (Interface, error) {
+	_, err := url.ParseRequestURI(opts.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid incident.io alert source URL %s: '%w'", endpointURL, err)
+		return nil, fmt.Errorf("invalid incident.io alert source URL %s: '%w'", opts.URL, err)
 	}
 
-	if token == "" {
+	if opts.Token == "" {
 		return nil, errors.New("empty incident.io API token")
 	}
 
 	return &Incidentio{
-		URL:       endpointURL,
-		ProxyURL:  proxyURL,
-		Token:     token,
-		TLSConfig: tlsConfig,
+		URL:       opts.URL,
+		ProxyURL:  opts.ProxyURL,
+		Token:     opts.Token,
+		TLSConfig: opts.TLSConfig,
 	}, nil
 }
 
@@ -90,9 +91,7 @@ func (i *Incidentio) Post(ctx context.Context, event eventv1.Event) error {
 	}
 
 	metadata := make(map[string]string, len(event.Metadata)+3)
-	for k, v := range event.Metadata {
-		metadata[k] = v
-	}
+	maps.Copy(metadata, event.Metadata)
 	metadata["severity"] = event.Severity
 	metadata["reason"] = event.Reason
 	if event.ReportingController != "" {

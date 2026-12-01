@@ -36,16 +36,16 @@ type PagerDuty struct {
 	TLSConfig  *tls.Config
 }
 
-func NewPagerDuty(endpoint string, proxyURL *url.URL, tlsConfig *tls.Config, routingKey string) (*PagerDuty, error) {
-	URL, err := url.ParseRequestURI(endpoint)
+func NewPagerDuty(_ context.Context, opts *notifierOptions) (Interface, error) {
+	URL, err := url.ParseRequestURI(opts.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid PagerDuty endpoint URL %q: '%w'", endpoint, err)
+		return nil, fmt.Errorf("invalid PagerDuty endpoint URL %q: '%w'", opts.URL, err)
 	}
 	return &PagerDuty{
 		Endpoint:   URL.Scheme + "://" + URL.Host,
-		RoutingKey: routingKey,
-		ProxyURL:   proxyURL,
-		TLSConfig:  tlsConfig,
+		RoutingKey: opts.Channel,
+		ProxyURL:   opts.ProxyURL,
+		TLSConfig:  opts.TLSConfig,
 	}, nil
 }
 
@@ -105,7 +105,7 @@ func toPagerDutyV2Event(event eventv1.Event, routingKey string) pagerduty.V2Even
 			Timestamp: event.Timestamp.Format(time.RFC3339),
 			Component: event.InvolvedObject.Name,
 			Group:     event.InvolvedObject.Kind,
-			Details: map[string]interface{}{
+			Details: map[string]any{
 				"message":  event.Message,
 				"metadata": event.Metadata,
 			},
@@ -122,7 +122,7 @@ func toPagerDutyChangeEvent(event eventv1.Event, routingKey string) pagerduty.Ch
 			Summary:   desc + ": " + name,
 			Source:    "Flux " + event.ReportingController,
 			Timestamp: event.Timestamp.Format(time.RFC3339),
-			CustomDetails: map[string]interface{}{
+			CustomDetails: map[string]any{
 				"message":  event.Message,
 				"metadata": event.Metadata,
 			},

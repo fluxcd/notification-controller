@@ -277,10 +277,10 @@ func TestFilterAlertsForEvent(t *testing.T) {
 				// Add the default provider ref for this test.
 				alertSpec.ProviderRef = meta.LocalObjectReference{Name: testProvider.Name}
 				// Create new Alert with the spec.
-				alert := apiv1.Alert{}
-				alert.Name = "test-alert-" + strconv.Itoa(i)
-				alert.Namespace = testNamespace
-				alert.Spec = alertSpec
+				alert := apiv1.Alert{
+					Name:      "test-alert-" + strconv.Itoa(i),
+					Namespace: testNamespace,
+					Spec:      alertSpec}
 				alerts = append(alerts, alert)
 			}
 
@@ -928,30 +928,30 @@ Wf86aX6PepsntZv2GYlA5UpabfT2EZICICpJ5h/iI+i341gBmLiAFQOyTDT+/wQc
 			builder := fakeclient.NewClientBuilder().WithScheme(scheme)
 			if tt.secretData != nil {
 				secret := &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: secretName},
-					Data:       tt.secretData,
+					Name: secretName,
+					Data: tt.secretData,
 				}
 				builder.WithObjects(secret)
 			}
 			if tt.certSecretData != nil {
 				secret := &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: certSecretName},
-					Type:       tt.secretType,
-					Data:       tt.certSecretData,
+					Name: certSecretName,
+					Type: tt.secretType,
+					Data: tt.certSecretData,
 				}
 				builder.WithObjects(secret)
 			}
 			if tt.proxySecretData != nil {
 				secret := &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Name: proxySecretName},
-					Data:       tt.proxySecretData,
+					Name: proxySecretName,
+					Data: tt.proxySecretData,
 				}
 				builder.WithObjects(secret)
 			}
 			provider := apiv1.Provider{Spec: *tt.providerSpec}
 
 			eventServer := EventServer{kubeClient: builder.Build()}
-			params, err := eventServer.prepareNotifier(context.TODO(), &provider, "")
+			params, err := eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
 			var sender notifier.Interface
 			if err == nil {
 				sender, err = params.createNotifier(context.TODO())
@@ -990,8 +990,8 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 	const secretToken = "test-api-token"
 
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "bitbucket-token"},
-		Data:       map[string][]byte{"token": []byte(secretToken)},
+		Name: "bitbucket-token",
+		Data: map[string][]byte{"token": []byte(secretToken)},
 	}
 	provider := apiv1.Provider{
 		Spec: apiv1.ProviderSpec{
@@ -1003,7 +1003,7 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 
 	kubeClient := fakeclient.NewClientBuilder().WithObjects(secret).Build()
 	eventServer := EventServer{kubeClient: kubeClient}
-	params, err := eventServer.prepareNotifier(context.TODO(), &provider, "test-status")
+	params, err := eventServer.prepareNotifier(context.TODO(), &provider, "test-status", metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(context.TODO())
 	g.Expect(err).ToNot(HaveOccurred())
@@ -1039,6 +1039,86 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 	}
 	g.Expect(b.Post(t.Context(), event)).To(Succeed())
 	g.Expect(authHeaders).To(ConsistOf("Bearer "+secretToken, "Bearer "+secretToken))
+}
+
+func TestPrepareNotifierChangeRequestComment(t *testing.T) {
+	providers := []struct {
+		name         string
+		providerType string
+		userPath     string
+		userResponse string
+		gitea        bool
+		maxPages     func(notifier.Interface) int
+	}{
+		{
+			name:         "github",
+			providerType: apiv1.GitHubPullRequestCommentProvider,
+			userPath:     "/api/v3/user",
+			userResponse: `{"login":"flux"}`,
+			maxPages: func(n notifier.Interface) int {
+				return n.(*notifier.GitHubPullRequestComment).MaxPages
+			},
+		},
+		{
+			name:         "gitlab",
+			providerType: apiv1.GitLabMergeRequestCommentProvider,
+			userPath:     "/api/v4/user",
+			userResponse: `{"username":"flux"}`,
+			maxPages: func(n notifier.Interface) int {
+				return n.(*notifier.GitLabMergeRequestComment).MaxPages
+			},
+		},
+		{
+			name:         "gitea",
+			providerType: apiv1.GiteaPullRequestCommentProvider,
+			userPath:     "/api/v1/user",
+			userResponse: `{"login":"flux"}`,
+			gitea:        true,
+			maxPages: func(n notifier.Interface) int {
+				return n.(*notifier.GiteaPullRequestComment).MaxPages
+			},
+		},
+	}
+	for _, providerInfo := range providers {
+		for _, maxPages := range []int{0, 1, 5} {
+			t.Run(providerInfo.name+"/"+fmt.Sprint(maxPages), func(t *testing.T) {
+				g := NewWithT(t)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.URL.Path {
+					case providerInfo.userPath:
+						_, _ = w.Write([]byte(providerInfo.userResponse))
+					case "/api/v1/version":
+						g.Expect(providerInfo.gitea).To(BeTrue())
+						_, _ = w.Write([]byte(`{"version":"1.18.3"}`))
+					default:
+						g.Expect(r.URL.Path).To(Equal(providerInfo.userPath))
+					}
+				}))
+				t.Cleanup(srv.Close)
+				secret := &corev1.Secret{
+					Name: "provider-token",
+					Data: map[string][]byte{"token": []byte("token")},
+				}
+				provider := &apiv1.Provider{
+					UID: "provider",
+					Spec: apiv1.ProviderSpec{
+						Type:                 providerInfo.providerType,
+						Address:              srv.URL + "/foo/bar",
+						SecretRef:            &meta.LocalObjectReference{Name: secret.Name},
+						ChangeRequestComment: &apiv1.ChangeRequestComment{MaxPages: maxPages},
+					},
+				}
+				eventServer := EventServer{kubeClient: fakeclient.NewClientBuilder().WithObjects(secret).Build()}
+				params, err := eventServer.prepareNotifier(context.Background(), provider, "", metav1.ObjectMeta{})
+				g.Expect(err).NotTo(HaveOccurred())
+				n, err := params.createNotifier(context.Background())
+				g.Expect(err).NotTo(HaveOccurred())
+				wantMaxPages := max(maxPages, 1)
+				g.Expect(providerInfo.maxPages(n)).To(Equal(wantMaxPages))
+			})
+		}
+	}
 }
 
 func TestCreateCommitStatus(t *testing.T) {
@@ -1128,9 +1208,7 @@ func TestCreateCommitStatus(t *testing.T) {
 				},
 			},
 			alert: &apiv1.Alert{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-alert",
-				},
+				Name: "test-alert",
 			},
 			wantCommitStatus: "Kustomization/gitops-system/production/0c9c2e41-d2f9-4f9b-9c41-bebc1984d67a",
 		},
@@ -1155,9 +1233,7 @@ func TestCreateCommitStatus(t *testing.T) {
 				},
 			},
 			alert: &apiv1.Alert{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-alert",
-				},
+				Name: "test-alert",
 			},
 			wantCommitStatus: "Kustomization/gitops-system/production/0c9c2e41",
 		},
@@ -1182,9 +1258,7 @@ func TestCreateCommitStatus(t *testing.T) {
 				},
 			},
 			alert: &apiv1.Alert{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-alert",
-				},
+				Name: "test-alert",
 			},
 			wantCommitStatus: "Kustomization/gitops-system/production/0c9c2e41-d2f9-4f9b-9c41-bebc1984d67a/test-alert",
 		},
@@ -1412,10 +1486,8 @@ func TestEventMatchesAlert(t *testing.T) {
 				Recorder:   events.NewFakeRecorder(32),
 			}
 			alert := &apiv1.Alert{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-alert",
-					Namespace: "test-ns",
-				},
+				Name:      "test-alert",
+				Namespace: "test-ns",
 				Spec: apiv1.AlertSpec{
 					EventSeverity: tt.severity,
 				},
@@ -1591,8 +1663,8 @@ func TestGetTLSConfigForProvider(t *testing.T) {
 
 	getSecret := func(name string, data map[string][]byte) *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Data:       data,
+			Name: name,
+			Data: data,
 		}
 	}
 
@@ -1677,7 +1749,6 @@ func TestGetTLSConfigForProvider(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 			got, err := getTLSConfigForProvider(ctx, tt.providerCertSecret, tt.providerSecret, tt.providerType)
@@ -1798,8 +1869,8 @@ func TestCreateNotifier_EventKey(t *testing.T) {
 	scheme := runtime.NewScheme()
 	g.Expect(corev1.AddToScheme(scheme)).ToNot(HaveOccurred())
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "mastodon-secret"},
-		Data:       map[string][]byte{"token": []byte("token")},
+		Name: "mastodon-secret",
+		Data: map[string][]byte{"token": []byte("token")},
 	}
 	kclient := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
 
@@ -1811,7 +1882,7 @@ func TestCreateNotifier_EventKey(t *testing.T) {
 
 	eventServer := EventServer{kubeClient: kclient}
 	ctx := context.WithValue(context.TODO(), eventKeyContextKey{}, "event-key")
-	params, err := eventServer.prepareNotifier(ctx, &provider, "")
+	params, err := eventServer.prepareNotifier(ctx, &provider, "", metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
@@ -1819,7 +1890,7 @@ func TestCreateNotifier_EventKey(t *testing.T) {
 	g.Expect(ok).To(BeTrue(), "expected a Mastodon notifier, got %T", n)
 	g.Expect(m.EventKey).To(Equal("event-key"))
 
-	params, err = eventServer.prepareNotifier(context.TODO(), &provider, "")
+	params, err = eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err = params.createNotifier(context.TODO())
 	g.Expect(err).ToNot(HaveOccurred())
@@ -1865,7 +1936,7 @@ func TestCreateNotifierPostsThroughProxySecretRef(t *testing.T) {
 	scheme := runtime.NewScheme()
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "proxy", Namespace: "default"},
+		Name: "proxy", Namespace: "default",
 		Data: map[string][]byte{
 			"address":  []byte(proxy.URL),
 			"username": []byte("user"),
@@ -1874,7 +1945,7 @@ func TestCreateNotifierPostsThroughProxySecretRef(t *testing.T) {
 	}
 	kubeClient := fakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()
 	provider := &apiv1.Provider{
-		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "default"},
+		Name: "provider", Namespace: "default",
 		Spec: apiv1.ProviderSpec{
 			Type:           apiv1.GenericProvider,
 			Address:        "http://notification.invalid/events",
@@ -1884,7 +1955,7 @@ func TestCreateNotifierPostsThroughProxySecretRef(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	eventServer := EventServer{kubeClient: kubeClient}
-	params, err := eventServer.prepareNotifier(ctx, provider, "")
+	params, err := eventServer.prepareNotifier(ctx, provider, "", metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
@@ -2066,20 +2137,20 @@ func TestHandleEventRedactsSecretAddress(t *testing.T) {
 					}
 
 					provider := &apiv1.Provider{
-						ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "default"},
+						Name: "provider", Namespace: "default",
 						Spec: apiv1.ProviderSpec{
 							Type: providerType, Address: address,
 							Timeout: &metav1.Duration{Duration: time.Minute},
 						},
 					}
-					secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "default"}}
+					secret := &corev1.Secret{Name: "secret", Namespace: "default"}
 					if secretAddress {
 						secret.Data = map[string][]byte{"address": []byte(address)}
 						provider.Spec.Address = "https://unused.example.com"
 						provider.Spec.SecretRef = &meta.LocalObjectReference{Name: secret.Name}
 					}
 					alert := &apiv1.Alert{
-						ObjectMeta: metav1.ObjectMeta{Name: "alert", Namespace: "default"},
+						Name: "alert", Namespace: "default",
 						Spec: apiv1.AlertSpec{
 							ProviderRef:   meta.LocalObjectReference{Name: provider.Name},
 							EventSeverity: eventv1.EventSeverityInfo,
@@ -2142,11 +2213,11 @@ func TestGetNotificationParamsRedactsSecretValues(t *testing.T) {
 	g := NewWithT(t)
 	address := "https://example.com/private\npath?key=private-query"
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "default"},
-		Data:       map[string][]byte{"address": []byte(address)},
+		Name: "secret", Namespace: "default",
+		Data: map[string][]byte{"address": []byte(address)},
 	}
 	provider := &apiv1.Provider{
-		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "default"},
+		Name: "provider", Namespace: "default",
 		Spec: apiv1.ProviderSpec{
 			Type:           apiv1.GenericProvider,
 			SecretRef:      &meta.LocalObjectReference{Name: secret.Name},
@@ -2154,8 +2225,8 @@ func TestGetNotificationParamsRedactsSecretValues(t *testing.T) {
 		},
 	}
 	alert := &apiv1.Alert{
-		ObjectMeta: metav1.ObjectMeta{Name: "alert", Namespace: "default"},
-		Spec:       apiv1.AlertSpec{ProviderRef: meta.LocalObjectReference{Name: provider.Name}},
+		Name: "alert", Namespace: "default",
+		Spec: apiv1.AlertSpec{ProviderRef: meta.LocalObjectReference{Name: provider.Name}},
 	}
 	scheme := runtime.NewScheme()
 	g.Expect(apiv1.AddToScheme(scheme)).To(Succeed())
@@ -2171,7 +2242,7 @@ func TestGetNotificationParamsRedactsSecretValues(t *testing.T) {
 }
 
 func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
-	for _, providerType := range []string{apiv1.GiteaProvider, apiv1.GitHubProvider} {
+	for _, providerType := range []string{apiv1.GiteaPullRequestCommentProvider, apiv1.GitHubProvider} {
 		t.Run(providerType, func(t *testing.T) {
 			g := NewWithT(t)
 			started := make(chan string, 1)
@@ -2199,8 +2270,8 @@ func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
 			defer fast.Close()
 
 			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: "secret", Namespace: "default"},
-				Data:       map[string][]byte{"token": []byte("token")},
+				Name: "secret", Namespace: "default",
+				Data: map[string][]byte{"token": []byte("token")},
 			}
 			if providerType == apiv1.GitHubProvider {
 				key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -2215,19 +2286,22 @@ func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
 				}
 			}
 			slowProvider := &apiv1.Provider{
-				ObjectMeta: metav1.ObjectMeta{Name: "slow", Namespace: "default"},
+				Name: "slow", Namespace: "default",
 				Spec: apiv1.ProviderSpec{
 					Type: providerType, Address: slow.URL + "/foo/bar",
 					SecretRef: &meta.LocalObjectReference{Name: secret.Name},
 					Timeout:   &metav1.Duration{Duration: 2 * time.Second},
 				},
 			}
+			if providerType == apiv1.GiteaPullRequestCommentProvider {
+				slowProvider.UID = "slow-uid"
+			}
 			fastProvider := &apiv1.Provider{
-				ObjectMeta: metav1.ObjectMeta{Name: "fast", Namespace: "default"},
-				Spec:       apiv1.ProviderSpec{Type: apiv1.GenericProvider, Address: fast.URL},
+				Name: "fast", Namespace: "default",
+				Spec: apiv1.ProviderSpec{Type: apiv1.GenericProvider, Address: fast.URL},
 			}
 			slowAlert := &apiv1.Alert{
-				ObjectMeta: metav1.ObjectMeta{Name: "alert-1", Namespace: "default"},
+				Name: "alert-1", Namespace: "default",
 				Spec: apiv1.AlertSpec{
 					ProviderRef:   meta.LocalObjectReference{Name: slowProvider.Name},
 					EventSeverity: eventv1.EventSeverityInfo,
@@ -2245,6 +2319,9 @@ func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
 				Metadata: map[string]string{
 					eventv1.Group + "/" + eventv1.MetaCommitKey: "main@sha1:69b59063470310ebbd88a9156325322a124e55a3",
 				},
+			}
+			if providerType == apiv1.GiteaPullRequestCommentProvider {
+				event.Metadata[eventv1.Group+"/"+eventv1.MetaChangeRequestKey] = "1"
 			}
 			scheme := runtime.NewScheme()
 			g.Expect(apiv1.AddToScheme(scheme)).To(Succeed())
@@ -2267,7 +2344,7 @@ func TestHandleEventConstructsNotifiersAsynchronously(t *testing.T) {
 			g.Eventually(returned, "5s", "10ms").Should(Receive(Equal(http.StatusAccepted)))
 			cancel()
 			g.Eventually(sent, "5s", "10ms").Should(Receive())
-			wantPath := "/api/v1/version"
+			wantPath := "/api/v1/user"
 			if providerType == apiv1.GitHubProvider {
 				wantPath = "/app/installations/456/access_tokens"
 			}
