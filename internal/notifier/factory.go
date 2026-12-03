@@ -91,9 +91,15 @@ type notifierOptions struct {
 	DefaultServiceAccount string
 	TokenCache            *cache.TokenCache
 	TokenClient           client.Client
-	SPIFFEBroker          fluxbroker.Interface
-	EventKey              string
-	AlertMetadata         metav1.ObjectMeta
+	// APIReader is a live (uncached) reader used by notifiers that need to
+	// look up other objects in the cluster.
+	APIReader client.Reader
+	// NoCrossNamespaceRefs restricts the lookups made through APIReader to
+	// the namespace of the Alert that triggered the notification.
+	NoCrossNamespaceRefs bool
+	SPIFFEBroker         fluxbroker.Interface
+	EventKey             string
+	AlertMetadata        metav1.ObjectMeta
 }
 
 // Option represents a functional option for configuring a notifier.
@@ -230,6 +236,22 @@ func WithSPIFFEBroker(client fluxbroker.Interface) Option {
 func WithTokenClient(kubeClient client.Client) Option {
 	return func(o *notifierOptions) {
 		o.TokenClient = kubeClient
+	}
+}
+
+// WithAPIReader sets the live (uncached) reader used by notifiers to look up
+// other objects in the cluster.
+func WithAPIReader(reader client.Reader) Option {
+	return func(o *notifierOptions) {
+		o.APIReader = reader
+	}
+}
+
+// WithNoCrossNamespaceRefs restricts the lookups made by the notifier to the
+// namespace of the Alert that triggered the notification.
+func WithNoCrossNamespaceRefs(enabled bool) Option {
+	return func(o *notifierOptions) {
+		o.NoCrossNamespaceRefs = enabled
 	}
 }
 
