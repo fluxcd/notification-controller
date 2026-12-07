@@ -142,6 +142,7 @@ func TestEventServer(t *testing.T) {
 	stopCh := make(chan struct{})
 	go eventServer.ListenAndServe(stopCh, eventMdlw, store)
 	defer close(stopCh)
+	waitForEventServer(g, eventServerPort)
 
 	// Create a base event which is copied and mutated in the test cases.
 	testEvent := eventv1.Event{
@@ -389,6 +390,7 @@ func TestEventServer_MastodonIdempotencyKey(t *testing.T) {
 	stopCh := make(chan struct{})
 	go eventServer.ListenAndServe(stopCh, eventMdlw, store)
 	defer close(stopCh)
+	waitForEventServer(g, eventServerPort)
 
 	event := eventv1.Event{
 		InvolvedObject: corev1.ObjectReference{
@@ -409,13 +411,6 @@ func TestEventServer_MastodonIdempotencyKey(t *testing.T) {
 
 	buf := &bytes.Buffer{}
 	g.Expect(json.NewEncoder(buf).Encode(event)).To(Succeed())
-	g.Eventually(func() error {
-		conn, err := net.Dial("tcp", "localhost:"+eventServerPort)
-		if err != nil {
-			return err
-		}
-		return conn.Close()
-	}, "2s", "0.1s").Should(Succeed())
 	res, err := http.Post("http://localhost:"+eventServerPort, "application/json", buf)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(res.StatusCode).To(Equal(http.StatusAccepted))
@@ -792,6 +787,18 @@ func TestEventMiddlewareMaxRequestSize(t *testing.T) {
 			g.Expect(served).To(Equal(tt.wantServed))
 		})
 	}
+}
+
+func waitForEventServer(g *WithT, port string) {
+	addr := net.JoinHostPort("127.0.0.1", port)
+	g.EventuallyWithOffset(1, func() error {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	}, 2*time.Second, 100*time.Millisecond).Should(Succeed(),
+		"waiting for event server to accept TCP connections on %s", addr)
 }
 
 func readManifest(path, namespace string) (*unstructured.Unstructured, error) {
