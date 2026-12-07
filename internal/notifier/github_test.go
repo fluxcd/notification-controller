@@ -374,7 +374,7 @@ func TestGitHubPostDuplicateBehindOtherContexts(t *testing.T) {
 			}))
 			defer server.Close()
 
-			n, err := NewGitHub(t.Context(), &notifierOptions{CommitStatus: "test-status", URL: server.URL + "/foo/bar", Token: "test-token"})
+			n, err := NewGitHub(t.Context(), "test-status", WithGitHubAddress(server.URL+"/foo/bar"), WithGitHubToken("test-token"))
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(n.Post(t.Context(), event)).To(Succeed())
 			g.Expect(posts.Load()).To(Equal(tt.posts))
