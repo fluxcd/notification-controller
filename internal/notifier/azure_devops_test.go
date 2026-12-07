@@ -191,6 +191,8 @@ func TestAzureDevOps_Post(t *testing.T) {
 
 			want := []git.CreateCommitStatusArgs{tt.want}
 			g.Expect(fakeClient.created).To(Equal(want))
+			g.Expect(fakeClient.listed).To(HaveLen(1))
+			g.Expect(fakeClient.listed[0].LatestOnly).To(HaveValue(BeTrue()))
 		})
 	}
 }
@@ -209,6 +211,7 @@ func azStatus(state git.GitStatusState, context string, description string) *git
 
 type fakeDevOpsClient struct {
 	created []git.CreateCommitStatusArgs
+	listed  []git.GetStatusesArgs
 }
 
 func (c *fakeDevOpsClient) CreateCommitStatus(ctx context.Context, args git.CreateCommitStatusArgs) (*git.GitStatus, error) {
@@ -216,6 +219,7 @@ func (c *fakeDevOpsClient) CreateCommitStatus(ctx context.Context, args git.Crea
 	return nil, nil
 }
 
-func (c *fakeDevOpsClient) GetStatuses(context.Context, git.GetStatusesArgs) (*[]git.GitStatus, error) {
+func (c *fakeDevOpsClient) GetStatuses(_ context.Context, args git.GetStatusesArgs) (*[]git.GitStatus, error) {
+	c.listed = append(c.listed, args)
 	return nil, nil
 }
