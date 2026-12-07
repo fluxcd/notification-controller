@@ -20,12 +20,18 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"gitea.dev/sdk"
 
 	apiv1 "github.com/fluxcd/notification-controller/api/v1"
 	testproxy "github.com/fluxcd/notification-controller/tests/proxy"
@@ -53,6 +59,8 @@ func TestGiteaProviderContext(t *testing.T) {
 				switch {
 				case r.URL.Path == "/api/v1/user":
 					current, body = "user", `{"login":"flux"}`
+				case strings.HasSuffix(r.URL.Path, "/status"):
+					body = "{}"
 				case r.Method == http.MethodPost:
 					current, body = "create", "{}"
 				}
@@ -110,12 +118,12 @@ func newGiteaStubHandler(t *testing.T) http.Handler {
 		switch r.URL.Path {
 		case "/api/v1/version":
 			fmt.Fprintf(w, `{"version":"1.18.3"}`)
-		case "/api/v1/repos/foo/bar/commits/69b59063470310ebbd88a9156325322a124e55a3/statuses":
-			fmt.Fprintf(w, "[]")
+		case "/api/v1/repos/foo/bar/commits/69b59063470310ebbd88a9156325322a124e55a3/status":
+			fmt.Fprintf(w, "{}")
 		case "/api/v1/repos/foo/bar/statuses/69b59063470310ebbd88a9156325322a124e55a3":
 			fmt.Fprintf(w, "{}")
-		case "/api/v1/repos/foo/bar/commits/8a9156325322a124e55a369b59063470310ebbd8/statuses":
-			fmt.Fprintf(w, "[]")
+		case "/api/v1/repos/foo/bar/commits/8a9156325322a124e55a369b59063470310ebbd8/status":
+			fmt.Fprintf(w, "{}")
 		case "/api/v1/repos/foo/bar/statuses/8a9156325322a124e55a369b59063470310ebbd8":
 			fmt.Fprintf(w, "{}")
 		default:
@@ -324,6 +332,86 @@ func TestGitea_Post(t *testing.T) {
 			g := NewWithT(t)
 			err := gitea.Post(context.Background(), tt.event)
 			g.Expect(err).ToNot(HaveOccurred())
+		})
+	}
+}
+
+func TestGiteaPostDuplicateBehindOtherContexts(t *testing.T) {
+	const sha = "69b59063470310ebbd88a9156325322a124e55a3"
+	event := testEvent()
+	event.Metadata[eventv1.MetaRevisionKey] = "main@sha1:" + sha
+	_, desc := formatNameAndDescription(event)
+
+	status := func(state gitea.StatusState, context, description string) *gitea.Status {
+		return &gitea.Status{State: state, Context: context, Description: description}
+	}
+	others := func(n int) []*gitea.Status {
+		var statuses []*gitea.Status
+		for i := range n {
+			statuses = append(statuses, status(gitea.StatusSuccess, fmt.Sprintf("kustomization/app-%d", i), "reconciliation succeeded"))
+		}
+		return statuses
+	}
+
+	for _, tt := range []struct {
+		name    string
+		latest  *gitea.Status
+		posts   int32
+		maxPage int
+	}{
+		{name: "unchanged", latest: status(gitea.StatusSuccess, "test-status", desc)},
+		{name: "changed state", latest: status(gitea.StatusFailure, "test-status", desc), posts: 1},
+		{name: "changed description", latest: status(gitea.StatusSuccess, "test-status", "other"), posts: 1},
+		{name: "no status yet", posts: 1},
+		{name: "unchanged with page size capped by the server", latest: status(gitea.StatusSuccess, "test-status", desc), maxPage: 20},
+		{name: "no status yet with page size capped by the server", posts: 1, maxPage: 20},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			// The combined status holds 120 other contexts, so the context's
+			// latest status is on page 3, or page 7 when the server caps the
+			// page size at 20. The status history starts with 50 newer
+			// statuses of other contexts.
+			pageSize := 50
+			if tt.maxPage > 0 {
+				pageSize = tt.maxPage
+			}
+			combined := others(120)
+			if tt.latest != nil {
+				combined = append(combined, tt.latest)
+			}
+			var posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body any
+				switch {
+				case r.URL.Path == "/api/v1/version":
+					body = map[string]string{"version": "1.24.0"}
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/foo/bar/statuses/"+sha:
+					posts.Add(1)
+					body = map[string]any{}
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/foo/bar/commits/"+sha+"/statuses":
+					body = others(50)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/foo/bar/commits/"+sha+"/status":
+					g.Expect(r.Header.Get("Authorization")).To(Equal("token test-token"))
+					g.Expect(r.URL.Query().Get("limit")).To(Equal("50"))
+					page, err := strconv.Atoi(r.URL.Query().Get("page"))
+					g.Expect(err).ToNot(HaveOccurred())
+					start := min((page-1)*pageSize, len(combined))
+					body = &gitea.CombinedStatus{Statuses: combined[start:min(start+pageSize, len(combined))]}
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				g.Expect(json.NewEncoder(w).Encode(body)).To(Succeed())
+			}))
+			defer server.Close()
+
+			n, err := NewGitea(t.Context(), &notifierOptions{CommitStatus: "test-status", URL: server.URL + "/foo/bar", Token: "test-token"})
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(n.Post(t.Context(), event)).To(Succeed())
+			g.Expect(posts.Load()).To(Equal(tt.posts))
 		})
 	}
 }

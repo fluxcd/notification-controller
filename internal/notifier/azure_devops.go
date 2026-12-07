@@ -132,10 +132,14 @@ func (a AzureDevOps) Post(ctx context.Context, event eventv1.Event) error {
 			},
 		},
 	}
+	// Without LatestOnly the list is the commit's status history, capped
+	// at 1000 entries, not the latest status of each context.
+	latestOnly := true
 	getArgs := git.GetStatusesArgs{
 		Project:      &a.Project,
 		RepositoryId: &a.Repo,
 		CommitId:     &rev,
+		LatestOnly:   &latestOnly,
 	}
 	statuses, err := a.Client.GetStatuses(ctx, getArgs)
 	if err != nil {
