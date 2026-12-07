@@ -35,6 +35,11 @@ type GiteaClient struct {
 	Repo     string
 	Username string
 	Client   *gitea.Client
+
+	// host, token and httpClient serve the requests the SDK can't make.
+	host       string
+	token      string
+	httpClient *http.Client
 }
 
 // giteaClientOptions holds the configuration for creating a Gitea client.
@@ -131,7 +136,8 @@ func NewGiteaClient(opts ...GiteaClientOption) (*GiteaClient, error) {
 		tr.IdleConnTimeout = giteaIdleConnTimeout
 	}
 
-	client, err := gitea.NewClient(host, gitea.SetContext(o.context), gitea.SetToken(o.token), gitea.SetHTTPClient(&http.Client{Transport: tr}))
+	httpClient := &http.Client{Transport: tr}
+	client, err := gitea.NewClient(host, gitea.SetContext(o.context), gitea.SetToken(o.token), gitea.SetHTTPClient(httpClient))
 	if err != nil {
 		return nil, fmt.Errorf("failed creating Gitea client: %w", err)
 	}
@@ -146,10 +152,13 @@ func NewGiteaClient(opts ...GiteaClientOption) (*GiteaClient, error) {
 	}
 
 	return &GiteaClient{
-		Owner:    idComponents[0],
-		Repo:     idComponents[1],
-		Username: username,
-		Client:   client,
+		Owner:      idComponents[0],
+		Repo:       idComponents[1],
+		Username:   username,
+		Client:     client,
+		host:       host,
+		token:      o.token,
+		httpClient: httpClient,
 	}, nil
 }
 
