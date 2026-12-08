@@ -1283,9 +1283,21 @@ stringData:
 When `.spec.type` is set to `otel`, the controller will send distributed tracing data for
 [Events](events.md#event-structure) to an OpenTelemetry (OTEL) collector endpoint specified in the [Address](#address) field.
 
-The controller converts Flux events into OTEL spans with proper trace relationships based on the Flux object hierarchy. Source objects (GitRepository, HelmChart, OCIRepository, Bucket) create root spans, while other objects create child spans within the same trace. Each span includes event metadata as attributes and uses the alert name and namespace as the service identifier.
+The controller converts Flux events into OTEL spans, one span per event, with trace relationships that mirror the Flux object hierarchy. Each span includes event metadata as attributes and uses the alert name and namespace as the service identifier.
 
-Spans are correlated using a trace ID generated from the alert UID and revision metadata (depending on the source, the revision could be oci-digest, git commit hash, etc.). Having the following format: `<AlertUID>:<revision>`. All events from the same alert share the same trace ID, enabling end-to-end visibility across.
+The parent of a span is resolved in the following order:
+
+1. **Managing Kustomization.** If the object is managed by a Kustomization, found through the `kustomize.toolkit.fluxcd.io/name` and `kustomize.toolkit.fluxcd.io/namespace` labels (followed up to 10 levels), a source is linked to the Kustomization that manages it, and any other object to the root Kustomization when it is at the same revision.
+2. **Related object.** Otherwise, the span is linked to the `involvedObject`'s related object, i.e. the `.relatedObject` field of the [Event](events.md#event-structure), when the controller that emitted the event sets it. Its UID is used as is.
+3. **Cluster lookup.** Only when the event has no related object, the controller falls back to reading the object an event is about from the cluster, to find the object it is built from: a Kustomization's source, a HelmRelease's `.spec.chartRef` or the HelmChart generated for its `.spec.chart`.
+
+All the spans that belong to the same revision flow share the same trace ID. It is derived from the alert UID and the revision at the root of the hierarchy (depending on the source, the revision could be oci-digest, git commit hash, etc.), having the following format: `<AlertUID>:<revision>`. When an object is managed by one or more Kustomizations, the revision is the one of the root Kustomization. Events that carry no revision, and events for which none can be resolved, are not grouped and get a trace of their own.
+
+A source that is managed by a Kustomization which also reconciles that very source, as in the `flux bootstrap` topology (the `flux-system` GitRepository and Kustomization), is the root of the trace of its own revision. The Kustomization becomes its child instead of the other way around, and the source is not placed in the trace of the Kustomization's previous revision.
+
+The span ID of an object at a given revision is derived from the object UID and the revision, so that spans of child objects can reference it as their parent. Consequently, events of the same object and revision share the span ID, and backends may merge them.
+
+Finding the managing Kustomization and the cluster lookup are live `get` requests, which require `get` permissions on Kustomizations, HelmReleases and the source kinds. Objects that can't be read are left out of the trace without raising an error. When cross-namespace references are blocked (`--no-cross-namespace-refs`), only objects in the namespace of the Alert are read, so the hierarchy stops at the namespace boundary.
 
 This Provider type supports authentication via [Secret reference](#secret-reference), [proxy configuration](#https-proxy), and [TLS certificates](#certificate-secret-reference).
 
