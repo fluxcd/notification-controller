@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.10.2
+
+**Release date:** 2026-12-10
+
+This patch release fixes the commit status deduplication of the GitHub, Gitea
+and Azure DevOps notifiers. They looked for the context's latest status in the
+commit's status history instead of the latest status of each context, so on a
+commit with many contexts the lookup missed and the unchanged status was posted
+again on every reconciliation, filling the 1000-status limit of a SHA and
+context and failing later posts with 422. GitHub now reads the combined status,
+Azure DevOps requests only the latest statuses, and Gitea/Forgejo pages through
+the combined status until it finds the context. It also fixes Sentry reporting a
+bogus "CaptureEvent called with nil event" error for `trace` severity events,
+which are now sent as traces like `info` events.
+
+Fixes:
+- Find the latest GitHub status per context
+  [#1451](https://github.com/fluxcd/notification-controller/pull/1451)
+- Find the latest commit status per context for Gitea and Azure DevOps
+  [#1454](https://github.com/fluxcd/notification-controller/pull/1454)
+- Fix Sentry nil event on trace severity
+  [#1450](https://github.com/fluxcd/notification-controller/pull/1450)
+
+Improvements:
+- Update fluxcd/pkg dependencies
+  [#1455](https://github.com/fluxcd/notification-controller/pull/1455)
+
 ## 1.10.1
 
 **Release date:** 2026-11-20
