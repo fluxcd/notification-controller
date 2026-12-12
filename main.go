@@ -344,7 +344,7 @@ func main() {
 			Registry: ctrlmetrics.Registry,
 		}),
 	})
-	eventServer := server.NewEventServer(eventsAddr, ctrl.Log, mgr.GetClient(), eventRecorder, aclOptions.NoCrossNamespaceRefs, exportHTTPPathMetrics, tokenCache, defaultServiceAccount, eventTLSConfig, spiffeBroker)
+	eventServer := server.NewEventServer(eventsAddr, ctrl.Log, mgr.GetClient(), mgr.GetAPIReader(), eventRecorder, aclOptions.NoCrossNamespaceRefs, exportHTTPPathMetrics, tokenCache, defaultServiceAccount, eventTLSConfig, spiffeBroker)
 	go eventServer.ListenAndServe(ctx.Done(), eventMdlw, store)
 
 	setupLog.Info("starting webhook receiver server", "addr", receiverAddr)

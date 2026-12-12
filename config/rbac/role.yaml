@@ -26,6 +26,12 @@ rules:
   verbs:
   - create
 - apiGroups:
+  - helm.toolkit.fluxcd.io
+  resources:
+  - helmreleases
+  verbs:
+  - get
+- apiGroups:
   - image.fluxcd.io
   resources:
   - imagerepositories
@@ -39,6 +45,12 @@ rules:
   - image.fluxcd.io
   resources:
   - imagerepositories/status
+  verbs:
+  - get
+- apiGroups:
+  - kustomize.toolkit.fluxcd.io
+  resources:
+  - kustomizations
   verbs:
   - get
 - apiGroups:
@@ -83,5 +95,15 @@ rules:
   - gitrepositories/status
   - helmrepositories/status
   - ocirepositories/status
+  verbs:
+  - get
+- apiGroups:
+  - source.toolkit.fluxcd.io
+  resources:
+  - buckets
+  - externalartifacts
+  - gitrepositories
+  - helmcharts
+  - ocirepositories
   verbs:
   - get

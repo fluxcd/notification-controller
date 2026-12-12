@@ -524,6 +524,8 @@ func (s *EventServer) prepareNotifier(ctx context.Context, provider *apiv1.Provi
 	options := []notifier.Option{
 		notifier.WithTimeout(params.timeout),
 		notifier.WithTokenClient(s.kubeClient),
+		notifier.WithAPIReader(s.apiReader),
+		notifier.WithNoCrossNamespaceRefs(s.noCrossNamespaceRefs),
 		notifier.WithProviderUID(string(provider.UID)),
 		notifier.WithChangeRequestComment(provider.Spec.ChangeRequestComment),
 		notifier.WithAlertMetadata(alertMetadata),

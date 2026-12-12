@@ -22,23 +22,37 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/elazarl/goproxy"
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/gomega"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	eventv1 "github.com/fluxcd/pkg/apis/event/v1"
 )
 
 func TestOTEL_Post(t *testing.T) {
@@ -290,6 +304,497 @@ type otelShutdownClient struct {
 func (c *otelShutdownClient) Stop(ctx context.Context) error {
 	c.stops.Add(1)
 	return errors.Join(c.Client.Stop(ctx), c.shutdownErr)
+}
+
+// otlpCollector is a fake OTLP/HTTP collector recording the received spans.
+type otlpCollector struct {
+	mu       sync.Mutex
+	spans    []*tracepb.Span
+	requests []*http.Request
+}
+
+func newOTLPCollector(t *testing.T) (*httptest.Server, *otlpCollector) {
+	t.Helper()
+	c := &otlpCollector{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxResponseBodyBytes))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var req coltracepb.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.requests = append(c.requests, r)
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				c.spans = append(c.spans, ss.Spans...)
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(ts.Close)
+	return ts, c
+}
+
+// last returns the most recently received span. The provider uses a
+// SimpleSpanProcessor, so the span is exported before Post returns.
+func (c *otlpCollector) last(g *WithT) *tracepb.Span {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g.Expect(c.spans).ToNot(BeEmpty())
+	return c.spans[len(c.spans)-1]
+}
+
+func fluxObject(apiVersion, kind, namespace, name, uid string, labels map[string]string,
+	spec, status map[string]any) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{}}
+	obj.SetAPIVersion(apiVersion)
+	obj.SetKind(kind)
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	obj.SetUID(types.UID(uid))
+	obj.SetLabels(labels)
+	if spec != nil {
+		obj.Object["spec"] = spec
+	}
+	if status != nil {
+		obj.Object["status"] = status
+	}
+	return obj
+}
+
+func apiVersionFor(kind string) string {
+	switch kind {
+	case "Kustomization":
+		return kustomizeAPIVersion
+	case "HelmRelease":
+		return "helm.toolkit.fluxcd.io/v2"
+	default:
+		return sourceAPIVersion
+	}
+}
+
+func managedBy(namespace, name string) map[string]string {
+	return map[string]string{
+		kustomizeNameLabel:      name,
+		kustomizeNamespaceLabel: namespace,
+	}
+}
+
+func kustomizationObject(namespace, name, uid, revision string, labels map[string]string) *unstructured.Unstructured {
+	return fluxObject(kustomizeAPIVersion, "Kustomization", namespace, name, uid, labels,
+		nil, map[string]any{"lastAppliedRevision": revision})
+}
+
+func TestOTEL_PostHierarchy(t *testing.T) {
+	const alertUID = "test-alert-uid"
+
+	spanKey := func(uid, revision string) []byte {
+		id := newSpanID(uid, revision)
+		return id[:]
+	}
+	traceKey := func(revision string) []byte {
+		id := newTraceID(alertUID, revision)
+		return id[:]
+	}
+
+	event := func(kind, namespace, name, uid, revision string) eventv1.Event {
+		e := testEvent()
+		e.InvolvedObject = corev1.ObjectReference{
+			APIVersion: apiVersionFor(kind),
+			Kind:       kind,
+			Namespace:  namespace,
+			Name:       name,
+			UID:        types.UID(uid),
+		}
+		if revision != "" {
+			e.Metadata["revision"] = revision
+		}
+		return e
+	}
+
+	tests := []struct {
+		name                 string
+		alertNamespace       string
+		noCrossNamespaceRefs bool
+		objects              []client.Object
+		event                eventv1.Event
+		// wantTrace is the revision the trace ID is derived from, empty
+		// when the trace ID is expected to be random.
+		wantTrace string
+		// wantSpan is the expected span ID, nil when it is expected to be random.
+		wantSpan []byte
+		// wantParent is the expected parent span ID, nil for none.
+		wantParent []byte
+	}{
+		{
+			name:      "source without parents is the root of its revision trace",
+			event:     event("GitRepository", "flux-system", "app", "git-uid", "main@sha1:c"),
+			wantTrace: "main@sha1:c",
+			wantSpan:  spanKey("git-uid", "main@sha1:c"),
+		},
+		{
+			name: "source under a chain of Kustomizations links to the closest one",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "app", "git-uid", managedBy("flux-system", "apps"), nil, nil),
+				kustomizationObject("flux-system", "apps", "apps-uid", "main@sha1:a", managedBy("flux-system", "root")),
+				// The root Kustomization applies its own manifest.
+				kustomizationObject("flux-system", "root", "root-uid", "main@sha1:b", managedBy("flux-system", "root")),
+			},
+			event:      event("GitRepository", "flux-system", "app", "git-uid", "main@sha1:c"),
+			wantTrace:  "main@sha1:b",
+			wantSpan:   spanKey("git-uid", "main@sha1:c"),
+			wantParent: spanKey("apps-uid", "main@sha1:a"),
+		},
+		{
+			name: "source managed by a self-managed Kustomization terminates",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "flux-system", "git-uid", managedBy("flux-system", "flux-system"), nil, nil),
+				kustomizationObject("flux-system", "flux-system", "ks-uid", "main@sha1:a", managedBy("flux-system", "flux-system")),
+			},
+			event:      event("GitRepository", "flux-system", "flux-system", "git-uid", "main@sha1:a"),
+			wantTrace:  "main@sha1:a",
+			wantSpan:   spanKey("git-uid", "main@sha1:a"),
+			wantParent: spanKey("ks-uid", "main@sha1:a"),
+		},
+		{
+			name: "source reconciled by the Kustomization managing it is the root of its revision",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "flux-system", "git-uid", managedBy("flux-system", "flux-system"), nil, nil),
+				fluxObject(kustomizeAPIVersion, "Kustomization", "flux-system", "flux-system", "ks-uid", managedBy("flux-system", "flux-system"),
+					map[string]any{"sourceRef": map[string]any{"kind": "GitRepository", "name": "flux-system"}},
+					map[string]any{"lastAppliedRevision": "main@sha1:a"}),
+			},
+			event:     event("GitRepository", "flux-system", "flux-system", "git-uid", "main@sha1:b"),
+			wantTrace: "main@sha1:b",
+			wantSpan:  spanKey("git-uid", "main@sha1:b"),
+		},
+		{
+			name: "mutually managed Kustomizations terminate",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "app", "git-uid", managedBy("flux-system", "a"), nil, nil),
+				kustomizationObject("flux-system", "a", "a-uid", "main@sha1:a", managedBy("flux-system", "b")),
+				kustomizationObject("flux-system", "b", "b-uid", "main@sha1:b", managedBy("flux-system", "a")),
+			},
+			event:      event("GitRepository", "flux-system", "app", "git-uid", "main@sha1:c"),
+			wantTrace:  "main@sha1:b",
+			wantSpan:   spanKey("git-uid", "main@sha1:c"),
+			wantParent: spanKey("a-uid", "main@sha1:a"),
+		},
+		{
+			name: "self-managed Kustomization is parented to its source",
+			objects: []client.Object{
+				fluxObject(kustomizeAPIVersion, "Kustomization", "flux-system", "flux-system", "ks-uid", managedBy("flux-system", "flux-system"),
+					map[string]any{"sourceRef": map[string]any{"kind": "GitRepository", "name": "flux-system"}},
+					map[string]any{"lastAppliedRevision": "main@sha1:a"}),
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "flux-system", "git-uid", nil, nil, nil),
+			},
+			event:      event("Kustomization", "flux-system", "flux-system", "ks-uid", "main@sha1:a"),
+			wantTrace:  "main@sha1:a",
+			wantSpan:   spanKey("ks-uid", "main@sha1:a"),
+			wantParent: spanKey("git-uid", "main@sha1:a"),
+		},
+		{
+			name: "Kustomization with a source reference uses its API version",
+			objects: []client.Object{
+				fluxObject(kustomizeAPIVersion, "Kustomization", "flux-system", "apps", "ks-uid", nil,
+					map[string]any{"sourceRef": map[string]any{
+						"apiVersion": "source.toolkit.fluxcd.io/v1beta2", "kind": "OCIRepository", "name": "apps"}},
+					nil),
+				fluxObject("source.toolkit.fluxcd.io/v1beta2", "OCIRepository", "flux-system", "apps", "oci-uid", nil, nil, nil),
+			},
+			event:      event("Kustomization", "flux-system", "apps", "ks-uid", "sha256:d"),
+			wantTrace:  "sha256:d",
+			wantSpan:   spanKey("ks-uid", "sha256:d"),
+			wantParent: spanKey("oci-uid", "sha256:d"),
+		},
+		{
+			name: "HelmRelease with chart template is parented to the generated HelmChart",
+			objects: []client.Object{
+				fluxObject("helm.toolkit.fluxcd.io/v2", "HelmRelease", "apps", "podinfo", "hr-uid", nil,
+					map[string]any{"chart": map[string]any{"spec": map[string]any{
+						"chart": "podinfo",
+						"sourceRef": map[string]any{
+							"kind": "HelmRepository", "name": "podinfo", "namespace": "charts"},
+					}}},
+					map[string]any{"helmChart": "charts/apps-podinfo"}),
+				fluxObject(sourceAPIVersion, "HelmChart", "charts", "apps-podinfo", "chart-uid", nil, nil, nil),
+				// A HelmChart named after the HelmRepository must not be picked.
+				fluxObject(sourceAPIVersion, "HelmChart", "charts", "podinfo", "wrong-uid", nil, nil, nil),
+			},
+			event:      event("HelmRelease", "apps", "podinfo", "hr-uid", "6.0.0"),
+			wantTrace:  "6.0.0",
+			wantSpan:   spanKey("hr-uid", "6.0.0"),
+			wantParent: spanKey("chart-uid", "6.0.0"),
+		},
+		{
+			name: "HelmRelease with chart template and no status derives the HelmChart name",
+			objects: []client.Object{
+				fluxObject("helm.toolkit.fluxcd.io/v2", "HelmRelease", "apps", "podinfo", "hr-uid", nil,
+					map[string]any{"chart": map[string]any{"spec": map[string]any{
+						"chart":     "podinfo",
+						"sourceRef": map[string]any{"kind": "HelmRepository", "name": "podinfo"},
+					}}}, nil),
+				fluxObject(sourceAPIVersion, "HelmChart", "apps", "apps-podinfo", "chart-uid", nil, nil, nil),
+			},
+			event:      event("HelmRelease", "apps", "podinfo", "hr-uid", "6.0.0"),
+			wantTrace:  "6.0.0",
+			wantSpan:   spanKey("hr-uid", "6.0.0"),
+			wantParent: spanKey("chart-uid", "6.0.0"),
+		},
+		{
+			name: "HelmRelease with chartRef is parented to the referenced source",
+			objects: []client.Object{
+				fluxObject("helm.toolkit.fluxcd.io/v2", "HelmRelease", "apps", "podinfo", "hr-uid", nil,
+					map[string]any{"chartRef": map[string]any{"kind": "OCIRepository", "name": "podinfo"}}, nil),
+				fluxObject(sourceAPIVersion, "OCIRepository", "apps", "podinfo", "oci-uid", nil, nil, nil),
+			},
+			event:      event("HelmRelease", "apps", "podinfo", "hr-uid", "6.0.0"),
+			wantTrace:  "6.0.0",
+			wantSpan:   spanKey("hr-uid", "6.0.0"),
+			wantParent: spanKey("oci-uid", "6.0.0"),
+		},
+		{
+			name: "event with related object uses its UID as parent",
+			event: func() eventv1.Event {
+				e := event("HelmRelease", "apps", "webapp", "hr-uid", "1.0.0")
+				e.RelatedObject = &corev1.ObjectReference{
+					APIVersion: sourceAPIVersion,
+					Kind:       "GitRepository",
+					Namespace:  "apps",
+					Name:       "webapp",
+					UID:        "related-uid",
+				}
+				return e
+			}(),
+			wantTrace:  "1.0.0",
+			wantSpan:   spanKey("hr-uid", "1.0.0"),
+			wantParent: spanKey("related-uid", "1.0.0"),
+		},
+		{
+			name: "OCI digest metadata is used as revision without a revision key",
+			event: func() eventv1.Event {
+				e := event("OCIRepository", "apps", "oci", "oci-uid", "")
+				e.Metadata["oci-digest"] = "sha256:abc"
+				e.Metadata["app-version"] = "1.2.3"
+				return e
+			}(),
+			wantTrace: "1.2.3@sha256:abc",
+			wantSpan:  spanKey("oci-uid", "1.2.3@sha256:abc"),
+		},
+		{
+			name:  "event without revision is not grouped with others",
+			event: event("GitRepository", "apps", "app", "git-uid", ""),
+		},
+		{
+			name: "Kustomization without revision is not part of the chain",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "app", "git-uid", managedBy("flux-system", "apps"), nil, nil),
+				kustomizationObject("flux-system", "apps", "apps-uid", "", nil),
+			},
+			event:     event("GitRepository", "flux-system", "app", "git-uid", "main@sha1:c"),
+			wantTrace: "main@sha1:c",
+			wantSpan:  spanKey("git-uid", "main@sha1:c"),
+		},
+		{
+			name: "error event has the deterministic span ID",
+			event: func() eventv1.Event {
+				e := event("GitRepository", "apps", "app", "git-uid", "main@sha1:c")
+				e.Severity = eventv1.EventSeverityError
+				return e
+			}(),
+			wantTrace: "main@sha1:c",
+			wantSpan:  spanKey("git-uid", "main@sha1:c"),
+		},
+		{
+			name:      "event without UID derives the span ID from the object name",
+			event:     event("GitRepository", "apps", "app", "", "main@sha1:c"),
+			wantTrace: "main@sha1:c",
+			wantSpan:  spanKey("GitRepository/apps/app", "main@sha1:c"),
+		},
+		{
+			name:                 "cross-namespace lookups are skipped when blocked",
+			alertNamespace:       "apps",
+			noCrossNamespaceRefs: true,
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "apps", "app", "git-uid", managedBy("flux-system", "apps"), nil, nil),
+				kustomizationObject("flux-system", "apps", "apps-uid", "main@sha1:a", nil),
+			},
+			event:     event("GitRepository", "apps", "app", "git-uid", "main@sha1:c"),
+			wantTrace: "main@sha1:c",
+			wantSpan:  spanKey("git-uid", "main@sha1:c"),
+		},
+		{
+			name:           "cross-namespace lookups are followed when allowed",
+			alertNamespace: "apps",
+			objects: []client.Object{
+				fluxObject(sourceAPIVersion, "GitRepository", "apps", "app", "git-uid", managedBy("flux-system", "apps"), nil, nil),
+				kustomizationObject("flux-system", "apps", "apps-uid", "main@sha1:a", nil),
+			},
+			event:      event("GitRepository", "apps", "app", "git-uid", "main@sha1:c"),
+			wantTrace:  "main@sha1:a",
+			wantSpan:   spanKey("git-uid", "main@sha1:c"),
+			wantParent: spanKey("apps-uid", "main@sha1:a"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ts, collector := newOTLPCollector(t)
+
+			alertNamespace := tt.alertNamespace
+			if alertNamespace == "" {
+				alertNamespace = "test-namespace"
+			}
+			ctx := context.Background()
+			reader := fake.NewClientBuilder().
+				WithScheme(runtime.NewScheme()).
+				WithObjects(tt.objects...).
+				Build()
+			tracer := newTestTracer(g, &notifierOptions{
+				URL: ts.URL,
+				AlertMetadata: metav1.ObjectMeta{
+					Name:      "test-alert",
+					Namespace: alertNamespace,
+					UID:       alertUID,
+				},
+				APIReader:            reader,
+				NoCrossNamespaceRefs: tt.noCrossNamespaceRefs,
+			})
+
+			g.Expect(tracer.Post(ctx, tt.event)).To(Succeed())
+			span := collector.last(g)
+
+			if tt.wantTrace != "" {
+				g.Expect(span.TraceId).To(Equal(traceKey(tt.wantTrace)))
+			} else {
+				g.Expect(span.TraceId).To(HaveLen(16))
+				g.Expect(span.TraceId).ToNot(Equal(make([]byte, 16)))
+			}
+			if tt.wantSpan != nil {
+				g.Expect(span.SpanId).To(Equal(tt.wantSpan))
+			} else {
+				g.Expect(span.SpanId).To(HaveLen(8))
+				g.Expect(span.SpanId).ToNot(Equal(make([]byte, 8)))
+			}
+			if tt.wantParent != nil {
+				g.Expect(span.ParentSpanId).To(Equal(tt.wantParent))
+			} else {
+				g.Expect(span.ParentSpanId).To(BeEmpty())
+			}
+			g.Expect(span.Name).To(Equal(fmt.Sprintf("%s: %s/%s", tt.event.InvolvedObject.Kind,
+				tt.event.InvolvedObject.Namespace, tt.event.InvolvedObject.Name)))
+		})
+	}
+}
+
+func TestOTEL_Post_uniqueIDs(t *testing.T) {
+	g := NewWithT(t)
+	ts, collector := newOTLPCollector(t)
+	ctx := context.Background()
+
+	// The tracer's exporter is shut down by Post, as notifiers are created
+	// for each dispatched event.
+	post := func(e eventv1.Event) *tracepb.Span {
+		tracer := newTestTracer(g, &notifierOptions{
+			URL: ts.URL,
+			AlertMetadata: metav1.ObjectMeta{
+				Name: "test-alert", Namespace: "test-namespace", UID: "test-alert-uid",
+			},
+		})
+		g.Expect(tracer.Post(ctx, e)).To(Succeed())
+		return collector.last(g)
+	}
+
+	e := testEvent()
+	e.InvolvedObject.UID = "git-uid"
+	e.Metadata["revision"] = "main@sha1:a"
+	errEvent := e
+	errEvent.Severity = eventv1.EventSeverityError
+
+	// Events of the same object and revision share the span ID, whatever
+	// their severity.
+	want := spanIDBytes("git-uid", "main@sha1:a")
+	g.Expect(post(errEvent).SpanId).To(Equal(want))
+	g.Expect(post(e).SpanId).To(Equal(want))
+
+	// Events without a revision get unrelated traces.
+	noRev := testEvent()
+	g.Expect(post(noRev).TraceId).ToNot(Equal(post(noRev).TraceId))
+}
+
+func spanIDBytes(uid, revision string) []byte {
+	id := newSpanID(uid, revision)
+	return id[:]
+}
+
+func TestResolver_getKustomizationChain_depthLimit(t *testing.T) {
+	g := NewWithT(t)
+
+	// A chain longer than the limit, where each Kustomization is managed by the next.
+	const length = maxKustomizationDepth + 5
+	objects := []client.Object{
+		fluxObject(sourceAPIVersion, "GitRepository", "flux-system", "app", "git-uid", managedBy("flux-system", "ks-0"), nil, nil),
+	}
+	for i := 0; i < length; i++ {
+		objects = append(objects, kustomizationObject("flux-system", fmt.Sprintf("ks-%d", i),
+			fmt.Sprintf("uid-%d", i), fmt.Sprintf("rev-%d", i), managedBy("flux-system", fmt.Sprintf("ks-%d", i+1))))
+	}
+	r := &resolver{
+		reader: fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(objects...).Build(),
+		logger: logr.Discard(),
+	}
+
+	chain := r.getKustomizationChain(context.Background(), corev1.ObjectReference{
+		APIVersion: sourceAPIVersion, Kind: "GitRepository", Namespace: "flux-system", Name: "app",
+	})
+	g.Expect(chain).To(HaveLen(maxKustomizationDepth))
+	g.Expect(chain[0].uid).To(Equal("uid-0"))
+}
+
+func TestGetRevision(t *testing.T) {
+	tests := []struct {
+		name     string
+		metadata map[string]string
+		want     string
+	}{
+		{name: "no revision", metadata: map[string]string{"foo": "bar"}, want: ""},
+		{name: "revision", metadata: map[string]string{"revision": "main@sha1:a"}, want: "main@sha1:a"},
+		{
+			name:     "OCI metadata without revision key",
+			metadata: map[string]string{"oci-digest": "sha256:abc", "app-version": "1.2.3"},
+			want:     "1.2.3@sha256:abc",
+		},
+		{
+			name:     "OCI metadata overrides revision",
+			metadata: map[string]string{"revision": "latest@sha256:abc", "oci-digest": "sha256:abc", "app-version": "1.2.3"},
+			want:     "1.2.3@sha256:abc",
+		},
+		{
+			name:     "source revision takes precedence",
+			metadata: map[string]string{"revision": "a", "oci-digest": "sha256:abc", "app-version": "1.2.3", "source-revision": "b"},
+			want:     "b",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(getRevision(eventv1.Event{Metadata: tt.metadata})).To(Equal(tt.want))
+		})
+	}
+}
+
+// newTestTracer returns an OTLP tracer for the given options.
+func newTestTracer(g *WithT, opts *notifierOptions) *OTLPTracer {
+	n, err := NewOTEL(context.Background(), opts)
+	g.Expect(err).ToNot(HaveOccurred())
+	return n.(*OTLPTracer)
 }
 
 func TestOTEL_Authorization(t *testing.T) {
