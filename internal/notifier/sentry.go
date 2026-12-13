@@ -42,7 +42,7 @@ func NewSentry(_ context.Context, opts *notifierOptions) (Interface, error) {
 		TracesSampleRate: 1,
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to create Sentry client: %w", err)
 	}
 
 	return &Sentry{
