@@ -2198,7 +2198,7 @@ You can find out the ID by opening the project in the browser and clicking on th
 #### Gitea
 
 When `.spec.type` is set to `gitea`, the referenced secret must contain a key called `token` with the value set to a
-[Gitea token](https://docs.gitea.io/en-us/api-usage/#generating-and-listing-api-tokens).
+[Gitea token](https://docs.gitea.com/development/api-usage#generating-and-listing-api-tokens).
 
 This Provider type supports the configuration of a [proxy URL](#https-proxy)
 and/or [certificate secret reference](#certificate-secret-reference).
@@ -2516,7 +2516,7 @@ ignored.
 
 ##### Authentication
 
-The provider requires a [Gitea token](https://docs.gitea.io/en-us/api-usage/#generating-and-listing-api-tokens)
+The provider requires a [Gitea token](https://docs.gitea.com/development/api-usage#generating-and-listing-api-tokens)
 with at least the `write:issue` permission to read and write pull request comments.
 
 ##### Gitea Pull Request Comment Example
