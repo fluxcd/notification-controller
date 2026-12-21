@@ -26,7 +26,7 @@ import (
 	cryptov1 "github.com/fluxcd/pkg/apis/crypto/v1"
 	"github.com/fluxcd/pkg/auth"
 	"github.com/fluxcd/pkg/cache"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 
 	apiv1 "github.com/fluxcd/notification-controller/api/v1"
 )
@@ -39,7 +39,7 @@ import (
 func newAuthOptions(ctx context.Context, serviceProvider, serviceAccountName,
 	defaultServiceAccount string,
 	providerName, providerNamespace string, tokenClient client.Client,
-	tokenCache *cache.TokenCache, spiffeBroker fluxbroker.Interface) ([]auth.Option, error) {
+	tokenCache *cache.TokenCache, spiffeBroker *brokerapi.Client) ([]auth.Option, error) {
 
 	saName := serviceAccountName
 	if saName == "" {
