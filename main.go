@@ -51,8 +51,8 @@ import (
 	"github.com/fluxcd/pkg/runtime/metrics"
 	"github.com/fluxcd/pkg/runtime/pprof"
 	"github.com/fluxcd/pkg/runtime/probes"
-	fluxspiffe "github.com/fluxcd/pkg/spiffe"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/fluxcd/pkg/spiffe"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 
 	apiv1 "github.com/fluxcd/notification-controller/api/v1"
 	"github.com/fluxcd/notification-controller/internal/controller"
@@ -125,13 +125,13 @@ func main() {
 	tokenCacheOptions.BindFlags(flag.CommandLine, tokenCacheDefaultMaxSize)
 	flag.StringVar(&defaultServiceAccount, auth.ControllerFlagDefaultServiceAccount,
 		"", "Default service account to use for workload identity when not specified in resources.")
-	flag.StringArrayVar(&authorizedNotifiers, fluxspiffe.ControllerFlagAuthorizedNotifierSPIFFEID, nil,
+	flag.StringArrayVar(&authorizedNotifiers, spiffe.ControllerFlagAuthorizedNotifierSPIFFEID, nil,
 		"SPIFFE ID of a notifier authorized to send events. Can be repeated.")
-	flag.StringArrayVar(&authorizedReceivers, fluxspiffe.ControllerFlagAuthorizedReceiverSPIFFEID, nil,
+	flag.StringArrayVar(&authorizedReceivers, spiffe.ControllerFlagAuthorizedReceiverSPIFFEID, nil,
 		"SPIFFE ID of a receiver authorized to send requests. Can be repeated.")
-	flag.StringVar(&spiffeBrokerEndpoint, fluxspiffe.ControllerFlagSPIFFEBrokerEndpoint, "",
+	flag.StringVar(&spiffeBrokerEndpoint, spiffe.ControllerFlagSPIFFEBrokerEndpoint, "",
 		"The gRPC URL of the SPIFFE Broker endpoint.")
-	flag.StringArrayVar(&spiffeBrokerIDs, fluxspiffe.ControllerFlagSPIFFEBrokerID, nil,
+	flag.StringArrayVar(&spiffeBrokerIDs, spiffe.ControllerFlagSPIFFEBrokerID, nil,
 		"SPIFFE ID of the SPIFFE Broker endpoint. Can be repeated.")
 
 	flag.Parse()
@@ -275,9 +275,9 @@ func main() {
 	ctx := ctrl.SetupSignalHandler()
 
 	var eventTLSConfig, receiverTLSConfig *tls.Config
-	var spiffeBroker fluxbroker.Client
+	var spiffeBroker *brokerapi.Client
 	if len(authorizedNotifiers) > 0 || len(authorizedReceivers) > 0 ||
-		spiffeBrokerEndpoint != "" || len(spiffeBrokerIDs) > 0 {
+		os.Getenv(brokerapi.SocketEnv) != "" || spiffeBrokerEndpoint != "" || len(spiffeBrokerIDs) > 0 {
 		source, err := workloadapi.NewX509Source(ctx)
 		if err != nil {
 			setupLog.Error(err, "unable to create SPIFFE X.509 source")
@@ -290,7 +290,7 @@ func main() {
 		}()
 
 		if len(authorizedNotifiers) > 0 {
-			eventTLSConfig, err = fluxspiffe.BuildTLSConfig(source, authorizedNotifiers...)
+			eventTLSConfig, err = spiffe.BuildTLSConfig(source, authorizedNotifiers...)
 			if err != nil {
 				setupLog.Error(err, "unable to configure SPIFFE mTLS for the event server")
 				os.Exit(1)
@@ -299,7 +299,7 @@ func main() {
 		}
 
 		if len(authorizedReceivers) > 0 {
-			receiverTLSConfig, err = fluxspiffe.BuildTLSConfig(source, authorizedReceivers...)
+			receiverTLSConfig, err = spiffe.BuildTLSConfig(source, authorizedReceivers...)
 			if err != nil {
 				setupLog.Error(err, "unable to configure SPIFFE mTLS for the receiver server")
 				os.Exit(1)
@@ -307,8 +307,12 @@ func main() {
 			setupLog.Info("receiver server will use inter-controller mTLS via SPIFFE", "spiffeIDs", authorizedReceivers)
 		}
 
-		if spiffeBrokerEndpoint != "" || len(spiffeBrokerIDs) > 0 {
-			spiffeBroker, err = fluxbroker.New(spiffeBrokerEndpoint, spiffeBrokerIDs, source)
+		if os.Getenv(brokerapi.SocketEnv) != "" || spiffeBrokerEndpoint != "" || len(spiffeBrokerIDs) > 0 {
+			var opts []brokerapi.ClientOption
+			if spiffeBrokerEndpoint != "" {
+				opts = append(opts, brokerapi.WithAddr(spiffeBrokerEndpoint))
+			}
+			spiffeBroker, err = spiffe.NewBrokerAPIClient(ctx, spiffeBrokerIDs, source, opts...)
 			if err != nil {
 				setupLog.Error(err, "unable to create SPIFFE Broker client")
 				os.Exit(1)

@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluxcd/pkg/cache"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 
 	apiv1 "github.com/fluxcd/notification-controller/api/v1"
 )
@@ -91,7 +91,7 @@ type notifierOptions struct {
 	DefaultServiceAccount string
 	TokenCache            *cache.TokenCache
 	TokenClient           client.Client
-	SPIFFEBroker          fluxbroker.Interface
+	SPIFFEBroker          *brokerapi.Client
 	EventKey              string
 	AlertMetadata         metav1.ObjectMeta
 }
@@ -220,7 +220,7 @@ func WithTokenCache(cache *cache.TokenCache) Option {
 
 // WithSPIFFEBroker sets the client used to fetch JWT-SVIDs for the `spiffe`
 // credential provider.
-func WithSPIFFEBroker(client fluxbroker.Interface) Option {
+func WithSPIFFEBroker(client *brokerapi.Client) Option {
 	return func(o *notifierOptions) {
 		o.SPIFFEBroker = client
 	}

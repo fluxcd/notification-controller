@@ -37,7 +37,7 @@ import (
 	eventv1 "github.com/fluxcd/pkg/apis/event/v1"
 	"github.com/fluxcd/pkg/cache"
 	"github.com/fluxcd/pkg/runtime/events"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 
 	"github.com/fluxcd/notification-controller/internal/notifier"
 )
@@ -62,7 +62,7 @@ type EventServer struct {
 	tokenCache            *cache.TokenCache
 	defaultServiceAccount string
 	tlsConfig             *tls.Config
-	spiffeBroker          fluxbroker.Interface
+	spiffeBroker          *brokerapi.Client
 	events.Recorder
 }
 
@@ -71,7 +71,7 @@ func NewEventServer(port string, logger logr.Logger, kubeClient client.Client,
 	eventRecorder events.Recorder, noCrossNamespaceRefs bool,
 	exportHTTPPathMetrics bool, tokenCache *cache.TokenCache,
 	defaultServiceAccount string,
-	tlsConfig *tls.Config, spiffeBroker fluxbroker.Interface) *EventServer {
+	tlsConfig *tls.Config, spiffeBroker *brokerapi.Client) *EventServer {
 	return &EventServer{
 		port:                  port,
 		logger:                logger.WithName("event-server"),

@@ -27,13 +27,13 @@ import (
 	"github.com/fluxcd/pkg/auth"
 	"github.com/fluxcd/pkg/auth/azure"
 	"github.com/fluxcd/pkg/cache"
-	fluxbroker "github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 )
 
 // newManagedIdentityToken is used to attempt credential-free authentication.
 func newManagedIdentityToken(ctx context.Context, proxy *url.URL, serviceAccountName, defaultServiceAccount string,
 	providerName, providerNamespace, scope string,
-	tokenClient client.Client, tokenCache *cache.TokenCache, spiffeBroker fluxbroker.Interface) (string, error) {
+	tokenClient client.Client, tokenCache *cache.TokenCache, spiffeBroker *brokerapi.Client) (string, error) {
 
 	opts, err := newAuthOptions(ctx, cryptov1.ProviderAzure, serviceAccountName,
 		defaultServiceAccount, providerName, providerNamespace,
