@@ -82,6 +82,7 @@ type notifierOptions struct {
 	TLSConfig             *tls.Config
 	Password              string
 	CommitStatus          string
+	CommitStatusTargetURL string
 	ProviderUID           string
 	ChangeRequestComment  *apiv1.ChangeRequestComment
 	ProviderName          string
@@ -166,6 +167,13 @@ func WithPassword(password string) Option {
 func WithCommitStatus(commitStatus string) Option {
 	return func(o *notifierOptions) {
 		o.CommitStatus = commitStatus
+	}
+}
+
+// WithCommitStatusTargetURL sets the details link for a Git commit status.
+func WithCommitStatusTargetURL(targetURL string) Option {
+	return func(o *notifierOptions) {
+		o.CommitStatusTargetURL = targetURL
 	}
 }
 

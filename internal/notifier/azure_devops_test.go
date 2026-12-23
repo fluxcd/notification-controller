@@ -102,12 +102,14 @@ func TestAzureDevOps_Post(t *testing.T) {
 	}
 
 	postTests := []struct {
-		name  string
-		event eventv1.Event
-		want  git.CreateCommitStatusArgs
+		targetURL string
+		name      string
+		event     eventv1.Event
+		want      git.CreateCommitStatusArgs
 	}{
 		{
-			name: "event with no summary",
+			name:      "event with no summary",
+			targetURL: "https://example.com/app",
 			event: eventv1.Event{
 				Severity: eventv1.EventSeverityInfo,
 				InvolvedObject: corev1.ObjectReference{
@@ -124,6 +126,7 @@ func TestAzureDevOps_Post(t *testing.T) {
 				Project:      strPtr("bar"),
 				RepositoryId: strPtr("baz"),
 				GitCommitStatusToCreate: &git.GitStatus{
+					TargetUrl:   strPtr("https://example.com/app"),
 					Description: strPtr("apply succeeded"),
 					State:       &git.GitStatusStateValues.Succeeded,
 					Context: &git.GitStatusContext{
@@ -196,9 +199,10 @@ func TestAzureDevOps_Post(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			n, err := NewAzureDevOps(ctx, &notifierOptions{
-				CommitStatus: "kustomization/gitops-system/0c9c2e41",
-				URL:          "https://example.com/foo/bar/_git/baz",
-				Token:        "foo",
+				CommitStatusTargetURL: tt.targetURL,
+				CommitStatus:          "kustomization/gitops-system/0c9c2e41",
+				URL:                   "https://example.com/foo/bar/_git/baz",
+				Token:                 "foo",
 			})
 			fakeClient := &fakeDevOpsClient{}
 			a := n.(*AzureDevOps)

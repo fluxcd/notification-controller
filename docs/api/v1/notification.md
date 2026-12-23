@@ -399,6 +399,20 @@ and alert.</p>
 </tr>
 <tr>
 <td>
+<code>commitStatusTargetURLExpr</code><br>
+<em>
+string
+</em>
+</td>
+<td>
+<em>(Optional)</em>
+<p>CommitStatusTargetURLExpr is a CEL expression that evaluates to an HTTP
+or HTTPS link for a Git commit status. It can reference event, provider
+and alert. An empty result preserves the provider&rsquo;s default link.</p>
+</td>
+</tr>
+<tr>
+<td>
 <code>changeRequestComment</code><br>
 <em>
 <a href="#notification.toolkit.fluxcd.io/v1.ChangeRequestComment">
@@ -1208,6 +1222,20 @@ that can be used to generate a custom commit status message for use
 with eligible Provider types (github, gitlab, gitea, bitbucketserver,
 bitbucket, azuredevops). Supported variables are: event, provider,
 and alert.</p>
+</td>
+</tr>
+<tr>
+<td>
+<code>commitStatusTargetURLExpr</code><br>
+<em>
+string
+</em>
+</td>
+<td>
+<em>(Optional)</em>
+<p>CommitStatusTargetURLExpr is a CEL expression that evaluates to an HTTP
+or HTTPS link for a Git commit status. It can reference event, provider
+and alert. An empty result preserves the provider&rsquo;s default link.</p>
 </td>
 </tr>
 <tr>

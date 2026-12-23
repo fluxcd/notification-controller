@@ -952,7 +952,7 @@ Wf86aX6PepsntZv2GYlA5UpabfT2EZICICpJ5h/iI+i341gBmLiAFQOyTDT+/wQc
 			provider := apiv1.Provider{Spec: *tt.providerSpec}
 
 			eventServer := EventServer{kubeClient: builder.Build()}
-			params, err := eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
+			params, err := eventServer.prepareNotifier(context.TODO(), &provider, commitStatus{}, metav1.ObjectMeta{})
 			var sender notifier.Interface
 			if err == nil {
 				sender, err = params.createNotifier(context.TODO())
@@ -1004,7 +1004,7 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 
 	kubeClient := fakeclient.NewClientBuilder().WithObjects(secret).Build()
 	eventServer := EventServer{kubeClient: kubeClient}
-	params, err := eventServer.prepareNotifier(context.TODO(), &provider, "test-status", metav1.ObjectMeta{})
+	params, err := eventServer.prepareNotifier(context.TODO(), &provider, commitStatus{name: "test-status", targetURL: "https://example.com/status"}, metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(context.TODO())
 	g.Expect(err).ToNot(HaveOccurred())
@@ -1022,6 +1022,7 @@ func TestCreateNotifierBitbucketCloudTokenFromSecret(t *testing.T) {
 
 	b, ok := n.(*notifier.Bitbucket)
 	g.Expect(ok).To(BeTrue())
+	g.Expect(b.TargetURL).To(Equal("https://example.com/status"))
 	apiURL, err := url.Parse(ts.URL + "/2.0")
 	g.Expect(err).ToNot(HaveOccurred())
 	b.Client.SetApiBaseURL(*apiURL)
@@ -1091,7 +1092,7 @@ func TestCreateNotifierTrimsSecretCredentials(t *testing.T) {
 
 			kubeClient := fakeclient.NewClientBuilder().WithObjects(secret).Build()
 			eventServer := EventServer{kubeClient: kubeClient}
-			params, err := eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
+			params, err := eventServer.prepareNotifier(context.TODO(), &provider, commitStatus{}, metav1.ObjectMeta{})
 			g.Expect(err).ToNot(HaveOccurred())
 			n, err := params.createNotifier(context.TODO())
 			g.Expect(err).ToNot(HaveOccurred())
@@ -1182,7 +1183,7 @@ func TestPrepareNotifierChangeRequestComment(t *testing.T) {
 					},
 				}
 				eventServer := EventServer{kubeClient: fakeclient.NewClientBuilder().WithObjects(secret).Build()}
-				params, err := eventServer.prepareNotifier(context.Background(), provider, "", metav1.ObjectMeta{})
+				params, err := eventServer.prepareNotifier(context.Background(), provider, commitStatus{}, metav1.ObjectMeta{})
 				g.Expect(err).NotTo(HaveOccurred())
 				n, err := params.createNotifier(context.Background())
 				g.Expect(err).NotTo(HaveOccurred())
@@ -1385,7 +1386,7 @@ func TestCreateCommitStatus(t *testing.T) {
 
 			commitStatus, err := createCommitStatus(context.TODO(), &tt.provider, &tt.notification, tt.alert)
 			g.Expect(err != nil).To(Equal(tt.wantErr))
-			g.Expect(commitStatus).To(Equal(tt.wantCommitStatus))
+			g.Expect(commitStatus.name).To(Equal(tt.wantCommitStatus))
 		})
 	}
 }
@@ -1954,7 +1955,7 @@ func TestCreateNotifier_EventKey(t *testing.T) {
 
 	eventServer := EventServer{kubeClient: kclient}
 	ctx := context.WithValue(context.TODO(), eventKeyContextKey{}, "event-key")
-	params, err := eventServer.prepareNotifier(ctx, &provider, "", metav1.ObjectMeta{})
+	params, err := eventServer.prepareNotifier(ctx, &provider, commitStatus{}, metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(ctx)
 	g.Expect(err).ToNot(HaveOccurred())
@@ -1962,7 +1963,7 @@ func TestCreateNotifier_EventKey(t *testing.T) {
 	g.Expect(ok).To(BeTrue(), "expected a Mastodon notifier, got %T", n)
 	g.Expect(m.EventKey).To(Equal("event-key"))
 
-	params, err = eventServer.prepareNotifier(context.TODO(), &provider, "", metav1.ObjectMeta{})
+	params, err = eventServer.prepareNotifier(context.TODO(), &provider, commitStatus{}, metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err = params.createNotifier(context.TODO())
 	g.Expect(err).ToNot(HaveOccurred())
@@ -2027,7 +2028,7 @@ func TestCreateNotifierPostsThroughProxySecretRef(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	eventServer := EventServer{kubeClient: kubeClient}
-	params, err := eventServer.prepareNotifier(ctx, provider, "", metav1.ObjectMeta{})
+	params, err := eventServer.prepareNotifier(ctx, provider, commitStatus{}, metav1.ObjectMeta{})
 	g.Expect(err).ToNot(HaveOccurred())
 	n, err := params.createNotifier(ctx)
 	g.Expect(err).ToNot(HaveOccurred())

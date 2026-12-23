@@ -42,6 +42,7 @@ type AzureDevOps struct {
 	Project      string
 	Repo         string
 	CommitStatus string
+	TargetURL    string
 	Client       azureDevOpsClient
 }
 
@@ -90,6 +91,7 @@ func NewAzureDevOps(ctx context.Context, opts *notifierOptions) (Interface, erro
 		Project:      proj,
 		Repo:         repo,
 		CommitStatus: opts.CommitStatus,
+		TargetURL:    opts.CommitStatusTargetURL,
 		Client:       gitClient,
 	}, nil
 }
@@ -131,6 +133,9 @@ func (a AzureDevOps) Post(ctx context.Context, event eventv1.Event) error {
 				Name:  &id,
 			},
 		},
+	}
+	if a.TargetURL != "" {
+		createArgs.GitCommitStatusToCreate.TargetUrl = &a.TargetURL
 	}
 	// Without LatestOnly the list is the commit's status history, capped
 	// at 1000 entries, not the latest status of each context.
@@ -183,7 +188,8 @@ func duplicateAzureDevOpsStatus(statuses *[]git.GitStatus, status *git.GitStatus
 		}
 
 		if *s.Context.Name == *status.Context.Name && *s.Context.Genre == *status.Context.Genre {
-			if *s.State == *status.State && *s.Description == *status.Description {
+			if *s.State == *status.State && *s.Description == *status.Description &&
+				(status.TargetUrl == nil || (s.TargetUrl != nil && *s.TargetUrl == *status.TargetUrl)) {
 				return true
 			}
 

@@ -126,11 +126,12 @@ func TestProviderReconciler_V1Beta3Interval(t *testing.T) {
 
 func TestProviderReconciler_APIServerValidation(t *testing.T) {
 	tests := []struct {
-		name                 string
-		providerType         string
-		commitStatusExpr     string
-		changeRequestComment *apiv1.ChangeRequestComment
-		err                  string
+		name                      string
+		providerType              string
+		commitStatusExpr          string
+		commitStatusTargetURLExpr string
+		changeRequestComment      *apiv1.ChangeRequestComment
+		err                       string
 	}{
 		{
 			name:                 "github pull request comments can fetch multiple pages",
@@ -158,6 +159,17 @@ func TestProviderReconciler_APIServerValidation(t *testing.T) {
 			providerType:         apiv1.SlackProvider,
 			changeRequestComment: &apiv1.ChangeRequestComment{MaxPages: 5},
 			err:                  "spec.changeRequestComment is only supported for the 'githubpullrequestcomment', 'gitlabmergerequestcomment' and 'giteapullrequestcomment' provider types",
+		},
+		{
+			name:                      "commit status target URL does not require a custom status name",
+			providerType:              apiv1.GitHubProvider,
+			commitStatusTargetURLExpr: "'https://example.com/status'",
+		},
+		{
+			name:                      "non-Git providers reject commit status target URLs",
+			providerType:              apiv1.SlackProvider,
+			commitStatusTargetURLExpr: "'https://example.com/status'",
+			err:                       "spec.commitStatusTargetURLExpr is only supported",
 		},
 		{
 			name:             "github provider types can create providers with commitStatusExpr",
@@ -218,9 +230,10 @@ func TestProviderReconciler_APIServerValidation(t *testing.T) {
 				GenerateName: "provider-reconcile-",
 				Namespace:    "default",
 				Spec: apiv1.ProviderSpec{
-					Type:                 tt.providerType,
-					CommitStatusExpr:     tt.commitStatusExpr,
-					ChangeRequestComment: tt.changeRequestComment,
+					Type:                      tt.providerType,
+					CommitStatusExpr:          tt.commitStatusExpr,
+					CommitStatusTargetURLExpr: tt.commitStatusTargetURLExpr,
+					ChangeRequestComment:      tt.changeRequestComment,
 				},
 			}
 

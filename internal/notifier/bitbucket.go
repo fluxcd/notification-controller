@@ -35,6 +35,7 @@ type Bitbucket struct {
 	Owner        string
 	Repo         string
 	CommitStatus string
+	TargetURL    string
 	Client       *bitbucket.Client
 }
 
@@ -74,6 +75,7 @@ func NewBitbucket(_ context.Context, opts *notifierOptions) (Interface, error) {
 		Owner:        owner,
 		Repo:         repo,
 		CommitStatus: opts.CommitStatus,
+		TargetURL:    opts.CommitStatusTargetURL,
 		Client:       client,
 	}, nil
 }
@@ -113,7 +115,7 @@ func (b Bitbucket) Post(ctx context.Context, event eventv1.Event) error {
 		Key:         key,
 		Name:        id,
 		Description: desc,
-		Url:         "https://bitbucket.org",
+		Url:         b.TargetURL,
 	}
 
 	existingCommitStatus, err := b.Client.Repositories.Commits.GetCommitStatus(cmo, cso.Key)
@@ -127,6 +129,9 @@ func (b Bitbucket) Post(ctx context.Context, event eventv1.Event) error {
 	}
 	if dupe {
 		return nil
+	}
+	if cso.Url == "" {
+		cso.Url = "https://bitbucket.org"
 	}
 	_, err = b.Client.Repositories.Commits.CreateCommitStatus(cmo, cso)
 	if err != nil {
@@ -146,7 +151,8 @@ func duplicateBitbucketStatus(statuses any, status *bitbucket.CommitStatusOption
 	if err != nil {
 		return false, err
 	}
-	if commitStatus.State == status.State && commitStatus.Description == status.Description {
+	if commitStatus.State == status.State && commitStatus.Description == status.Description &&
+		(status.Url == "" || commitStatus.Url == status.Url) {
 		return true, nil
 	}
 	return false, nil

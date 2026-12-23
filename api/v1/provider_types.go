@@ -64,6 +64,7 @@ const (
 
 // ProviderSpec defines the desired state of the Provider.
 // +kubebuilder:validation:XValidation:rule="self.type == 'github' || self.type == 'gitlab' || self.type == 'gitea' || self.type == 'bitbucketserver' || self.type == 'bitbucket' || self.type == 'azuredevops' || !has(self.commitStatusExpr)", message="spec.commitStatusExpr is only supported for the 'github', 'gitlab', 'gitea', 'bitbucketserver', 'bitbucket', 'azuredevops' provider types"
+// +kubebuilder:validation:XValidation:rule="self.type == 'github' || self.type == 'gitlab' || self.type == 'gitea' || self.type == 'bitbucketserver' || self.type == 'bitbucket' || self.type == 'azuredevops' || !has(self.commitStatusTargetURLExpr)", message="spec.commitStatusTargetURLExpr is only supported for the 'github', 'gitlab', 'gitea', 'bitbucketserver', 'bitbucket', 'azuredevops' provider types"
 // +kubebuilder:validation:XValidation:rule="self.type == 'githubpullrequestcomment' || self.type == 'gitlabmergerequestcomment' || self.type == 'giteapullrequestcomment' || !has(self.changeRequestComment)", message="spec.changeRequestComment is only supported for the 'githubpullrequestcomment', 'gitlabmergerequestcomment' and 'giteapullrequestcomment' provider types"
 type ProviderSpec struct {
 	// Type specifies which Provider implementation to use.
@@ -151,6 +152,12 @@ type ProviderSpec struct {
 	// and alert.
 	// +optional
 	CommitStatusExpr string `json:"commitStatusExpr,omitempty"`
+
+	// CommitStatusTargetURLExpr is a CEL expression that evaluates to an HTTP
+	// or HTTPS link for a Git commit status. It can reference event, provider
+	// and alert. An empty result preserves the provider's default link.
+	// +optional
+	CommitStatusTargetURLExpr string `json:"commitStatusTargetURLExpr,omitempty"`
 
 	// ChangeRequestComment configures change request comment notifications
 	// for the GitHub pull request, GitLab merge request and Gitea pull

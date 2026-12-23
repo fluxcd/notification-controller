@@ -197,7 +197,8 @@ func TestBitbucket_Post_UsesCommitStatusAsName(t *testing.T) {
 	g := NewWithT(t)
 
 	commitStatus := "custom/status/from-expr"
-	var gotName, gotKey string
+	const targetURL = "https://example.com/app"
+	var gotName, gotKey, gotURL string
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -211,6 +212,7 @@ func TestBitbucket_Post_UsesCommitStatusAsName(t *testing.T) {
 			g.Expect(json.Unmarshal(body, &payload)).To(Succeed())
 			gotName, _ = payload["name"].(string)
 			gotKey, _ = payload["key"].(string)
+			gotURL, _ = payload["url"].(string)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -219,7 +221,7 @@ func TestBitbucket_Post_UsesCommitStatusAsName(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	n, err := NewBitbucket(t.Context(), &notifierOptions{CommitStatus: commitStatus, URL: "https://bitbucket.org/foo/bar", Token: "test-token"})
+	n, err := NewBitbucket(t.Context(), &notifierOptions{CommitStatus: commitStatus, CommitStatusTargetURL: targetURL, URL: "https://bitbucket.org/foo/bar", Token: "test-token"})
 	g.Expect(err).ToNot(HaveOccurred())
 	b := n.(*Bitbucket)
 
@@ -244,6 +246,7 @@ func TestBitbucket_Post_UsesCommitStatusAsName(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(gotName).To(Equal(commitStatus))
 	g.Expect(gotKey).To(Equal(sha1String(commitStatus)))
+	g.Expect(gotURL).To(Equal(targetURL))
 
 	// Regression guard: Name must not fall back to formatNameAndDescription.
 	formattedName, _ := formatNameAndDescription(event)

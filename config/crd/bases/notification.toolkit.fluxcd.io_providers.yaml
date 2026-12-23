@@ -100,6 +100,12 @@ spec:
                   bitbucket, azuredevops). Supported variables are: event, provider,
                   and alert.
                 type: string
+              commitStatusTargetURLExpr:
+                description: |-
+                  CommitStatusTargetURLExpr is a CEL expression that evaluates to an HTTP
+                  or HTTPS link for a Git commit status. It can reference event, provider
+                  and alert. An empty result preserves the provider's default link.
+                type: string
               proxySecretRef:
                 description: |-
                   ProxySecretRef specifies the Secret containing the proxy configuration
@@ -202,6 +208,12 @@ spec:
               rule: self.type == 'github' || self.type == 'gitlab' || self.type ==
                 'gitea' || self.type == 'bitbucketserver' || self.type == 'bitbucket'
                 || self.type == 'azuredevops' || !has(self.commitStatusExpr)
+            - message: spec.commitStatusTargetURLExpr is only supported for the 'github',
+                'gitlab', 'gitea', 'bitbucketserver', 'bitbucket', 'azuredevops' provider
+                types
+              rule: self.type == 'github' || self.type == 'gitlab' || self.type ==
+                'gitea' || self.type == 'bitbucketserver' || self.type == 'bitbucket'
+                || self.type == 'azuredevops' || !has(self.commitStatusTargetURLExpr)
             - message: spec.changeRequestComment is only supported for the 'githubpullrequestcomment',
                 'gitlabmergerequestcomment' and 'giteapullrequestcomment' provider
                 types

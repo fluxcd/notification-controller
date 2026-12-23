@@ -31,7 +31,7 @@ import (
 	apiv1 "github.com/fluxcd/notification-controller/api/v1"
 )
 
-// newCommitStatusExpression creates a new CEL expression for the commit status ID.
+// newCommitStatusExpression creates a new CEL expression for the commit status name or target URL.
 func newCommitStatusExpression(s string) (*cel.Expression, error) {
 	return cel.NewExpression(s,
 		cel.WithCompile(),

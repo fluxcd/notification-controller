@@ -128,6 +128,40 @@ func Test_newCommitStatus(t *testing.T) {
 	}
 }
 
+func TestCommitStatusTargetURL(t *testing.T) {
+	event := &eventv1.Event{InvolvedObject: corev1.ObjectReference{Kind: "Kustomization", Name: "app"}}
+	alert := &apiv1.Alert{Name: "deploy"}
+	for _, tt := range []struct {
+		name, expr, wantURL string
+		wantErr             bool
+	}{
+		{name: "not configured"},
+		{name: "empty result", expr: "''"},
+		{name: "all variables", expr: "'https://example.com/' + provider.metadata.name + '/' + alert.metadata.name + '/' + event.involvedObject.name", wantURL: "https://example.com/github/deploy/app"},
+		{name: "non-string result", expr: "true", wantErr: true},
+		{name: "missing field", expr: "event.missing", wantErr: true},
+		{name: "relative URL", expr: "'/app'", wantErr: true},
+		{name: "unsupported scheme", expr: "'file:///tmp/app'", wantErr: true},
+		{name: "missing host", expr: "'https://'", wantErr: true},
+		{name: "credentials", expr: "'https://user:password@example.com'", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			provider := &apiv1.Provider{Name: "github", UID: "1234-5678",
+				Spec: apiv1.ProviderSpec{Type: apiv1.GitHubProvider, CommitStatusTargetURLExpr: tt.expr}}
+			status, err := createCommitStatus(t.Context(), provider, event, alert)
+			if tt.wantErr {
+				g.Expect(err).To(MatchError(ContainSubstring("spec.commitStatusTargetURLExpr")))
+				g.Expect(err.Error()).NotTo(ContainSubstring("password"))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(status.name).To(Equal("kustomization/app/1234"))
+			g.Expect(status.targetURL).To(Equal(tt.wantURL))
+		})
+	}
+}
+
 func Test_generateDefaultCommitStatus(t *testing.T) {
 	statusIDTests := []struct {
 		name        string

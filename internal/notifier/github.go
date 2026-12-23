@@ -31,6 +31,7 @@ type GitHub struct {
 	Owner        string
 	Repo         string
 	CommitStatus string
+	TargetURL    string
 	Client       *github.Client
 }
 
@@ -48,6 +49,7 @@ func NewGitHub(ctx context.Context, opts *notifierOptions) (Interface, error) {
 		Owner:        clientInfo.Owner,
 		Repo:         clientInfo.Repo,
 		CommitStatus: opts.CommitStatus,
+		TargetURL:    opts.CommitStatusTargetURL,
 		Client:       clientInfo.Client,
 	}, nil
 }
@@ -78,6 +80,10 @@ func (g *GitHub) Post(ctx context.Context, event eventv1.Event) error {
 		State:       &state,
 		Context:     &id,
 		Description: &desc,
+	}
+
+	if g.TargetURL != "" {
+		status.TargetURL = &g.TargetURL
 	}
 
 	latest, err := g.latestStatus(ctx, rev, id)
@@ -144,7 +150,8 @@ func duplicateGithubStatus(statuses []*github.RepoStatus, status *github.RepoSta
 		}
 
 		if *s.Context == *status.Context {
-			if *s.State == *status.State && *s.Description == *status.Description {
+			if *s.State == *status.State && *s.Description == *status.Description &&
+				(status.TargetURL == nil || s.GetTargetURL() == *status.TargetURL) {
 				return true
 			}
 
