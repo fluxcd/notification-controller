@@ -37,6 +37,7 @@ type Gitea struct {
 	Owner        string
 	Repo         string
 	CommitStatus string
+	TargetURL    string
 	Client       *gitea.Client
 	Debug        bool
 
@@ -61,6 +62,7 @@ func NewGitea(ctx context.Context, opts *notifierOptions) (Interface, error) {
 		Owner:        clientInfo.Owner,
 		Repo:         clientInfo.Repo,
 		CommitStatus: opts.CommitStatus,
+		TargetURL:    opts.CommitStatusTargetURL,
 		Client:       clientInfo.Client,
 		Debug:        os.Getenv("NOTIFIER_GITEA_DEBUG") == "true",
 		host:         clientInfo.host,
@@ -88,7 +90,7 @@ func (g *Gitea) Post(ctx context.Context, event eventv1.Event) error {
 
 	status := gitea.CreateStatusOption{
 		State:       state,
-		TargetURL:   "",
+		TargetURL:   g.TargetURL,
 		Description: desc,
 		Context:     id,
 	}
@@ -100,26 +102,26 @@ func (g *Gitea) Post(ctx context.Context, event eventv1.Event) error {
 	if latest != nil && duplicateGiteaStatus([]*gitea.Status{latest}, &status) {
 		if g.Debug {
 			ctrl.Log.Info("gitea skip posting duplicate status",
-				"owner", g.Owner, "repo", g.Repo, "commit_hash", rev, "status", status)
+				"owner", g.Owner, "repo", g.Repo, "commit_hash", rev, "context", status.Context)
 		}
 		return nil
 	}
 
 	if g.Debug {
 		ctrl.Log.Info("gitea create commit begin",
-			"owner", g.Owner, "repo", g.Repo, "event", event, "status", status)
+			"owner", g.Owner, "repo", g.Repo, "event", event, "context", status.Context)
 	}
 
-	st, rsp, err := g.Client.CreateStatus(ctx, g.Owner, g.Repo, rev, status)
+	_, _, err = g.Client.CreateStatus(ctx, g.Owner, g.Repo, rev, status)
 	if err != nil {
 		if g.Debug {
-			ctrl.Log.Error(err, "gitea create commit failed", "status", status)
+			ctrl.Log.Error(err, "gitea create commit failed", "context", status.Context)
 		}
 		return err
 	}
 
 	if g.Debug {
-		ctrl.Log.Info("gitea create commit ok", "response", rsp, "response_status", st)
+		ctrl.Log.Info("gitea create commit ok", "context", status.Context)
 	}
 
 	return nil
@@ -228,7 +230,8 @@ func duplicateGiteaStatus(statuses []*gitea.Status, status *gitea.CreateStatusOp
 		}
 
 		if s.Context == status.Context {
-			if s.State == status.State && s.Description == status.Description {
+			if s.State == status.State && s.Description == status.Description &&
+				(status.TargetURL == "" || s.TargetURL == status.TargetURL) {
 				return true
 			}
 

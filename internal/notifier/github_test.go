@@ -337,11 +337,13 @@ func TestGitHubPostDuplicateBehindOtherContexts(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name   string
-		latest *github.RepoStatus
-		posts  int32
+		name      string
+		targetURL string
+		latest    *github.RepoStatus
+		posts     int32
 	}{
 		{name: "unchanged", latest: ghStatus("success", "test-status", desc)},
+		{name: "added target URL", targetURL: "https://example.com/app", posts: 1, latest: ghStatus("success", "test-status", desc)},
 		{name: "changed state", latest: ghStatus("failure", "test-status", desc), posts: 1},
 		{name: "changed description", latest: ghStatus("success", "test-status", "other"), posts: 1},
 		{name: "no status yet", posts: 1},
@@ -362,6 +364,11 @@ func TestGitHubPostDuplicateBehindOtherContexts(t *testing.T) {
 				var body any
 				switch {
 				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/statuses/"+sha):
+					var payload map[string]any
+					g.Expect(json.NewDecoder(r.Body).Decode(&payload)).To(Succeed())
+					if tt.targetURL != "" {
+						g.Expect(payload["target_url"]).To(Equal(tt.targetURL))
+					}
 					posts.Add(1)
 					body = tt.latest
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commits/"+sha+"/statuses"):
@@ -381,7 +388,7 @@ func TestGitHubPostDuplicateBehindOtherContexts(t *testing.T) {
 			}))
 			defer server.Close()
 
-			n, err := NewGitHub(t.Context(), &notifierOptions{CommitStatus: "test-status", URL: server.URL + "/foo/bar", Token: "test-token"})
+			n, err := NewGitHub(t.Context(), &notifierOptions{CommitStatus: "test-status", CommitStatusTargetURL: tt.targetURL, URL: server.URL + "/foo/bar", Token: "test-token"})
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(n.Post(t.Context(), event)).To(Succeed())
 			g.Expect(posts.Load()).To(Equal(tt.posts))

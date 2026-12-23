@@ -354,12 +354,14 @@ func TestGiteaPostDuplicateBehindOtherContexts(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name    string
-		latest  *gitea.Status
-		posts   int32
-		maxPage int
+		name      string
+		targetURL string
+		latest    *gitea.Status
+		posts     int32
+		maxPage   int
 	}{
 		{name: "unchanged", latest: status(gitea.StatusSuccess, "test-status", desc)},
+		{name: "added target URL", targetURL: "https://example.com/app", posts: 1, latest: status(gitea.StatusSuccess, "test-status", desc)},
 		{name: "changed state", latest: status(gitea.StatusFailure, "test-status", desc), posts: 1},
 		{name: "changed description", latest: status(gitea.StatusSuccess, "test-status", "other"), posts: 1},
 		{name: "no status yet", posts: 1},
@@ -388,6 +390,11 @@ func TestGiteaPostDuplicateBehindOtherContexts(t *testing.T) {
 				case r.URL.Path == "/api/v1/version":
 					body = map[string]string{"version": "1.24.0"}
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/repos/foo/bar/statuses/"+sha:
+					var payload map[string]any
+					g.Expect(json.NewDecoder(r.Body).Decode(&payload)).To(Succeed())
+					if tt.targetURL != "" {
+						g.Expect(payload["target_url"]).To(Equal(tt.targetURL))
+					}
 					posts.Add(1)
 					body = map[string]any{}
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/repos/foo/bar/commits/"+sha+"/statuses":
@@ -408,7 +415,7 @@ func TestGiteaPostDuplicateBehindOtherContexts(t *testing.T) {
 			}))
 			defer server.Close()
 
-			n, err := NewGitea(t.Context(), &notifierOptions{CommitStatus: "test-status", URL: server.URL + "/foo/bar", Token: "test-token"})
+			n, err := NewGitea(t.Context(), &notifierOptions{CommitStatus: "test-status", CommitStatusTargetURL: tt.targetURL, URL: server.URL + "/foo/bar", Token: "test-token"})
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(n.Post(t.Context(), event)).To(Succeed())
 			g.Expect(posts.Load()).To(Equal(tt.posts))

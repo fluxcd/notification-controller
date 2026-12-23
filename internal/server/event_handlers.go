@@ -449,26 +449,43 @@ func (s *EventServer) getNotificationParams(ctx context.Context, event *eventv1.
 	return params, droppedProviders{}, nil
 }
 
-// createCommitStatus creates a commit status for the given provider and event.
-// If the provider has a commitStatusExpr, it will be used to compute a commit status.
-// Otherwise, a default commit status will be generated using the Provider UID and event metadata.
-// If the provider is not a git provider, the commit status will be an empty string.
-// If the commitStatusExpr fails to compile or is invalid, an error will be returned.
-func createCommitStatus(ctx context.Context, provider *apiv1.Provider, event *eventv1.Event, alert *apiv1.Alert) (commitStatus string, err error) {
+type commitStatus struct {
+	name      string
+	targetURL string
+}
+
+// createCommitStatus evaluates the status name and optional details link independently.
+func createCommitStatus(ctx context.Context, provider *apiv1.Provider, event *eventv1.Event, alert *apiv1.Alert) (commitStatus, error) {
 	if !isCommitStatusProvider(provider.Spec.Type) {
-		return "", nil
+		return commitStatus{}, nil
 	}
 
-	if provider.Spec.CommitStatusExpr != "" {
-		commitStatus, err = newCommitStatus(ctx, provider.Spec.CommitStatusExpr, event, alert, provider)
+	var status commitStatus
+	if expr := provider.Spec.CommitStatusExpr; expr != "" {
+		name, err := newCommitStatus(ctx, expr, event, alert, provider)
 		if err != nil {
-			return "", fmt.Errorf("failed to evaluate the spec.commitStatusExpr CEL expression for the event: %w", err)
+			return commitStatus{}, fmt.Errorf("failed to evaluate the spec.commitStatusExpr CEL expression for the event: %w", err)
 		}
+		status.name = name
 	} else {
-		commitStatus = generateDefaultCommitStatus(string(provider.UID), *event)
+		status.name = generateDefaultCommitStatus(string(provider.UID), *event)
 	}
 
-	return commitStatus, nil
+	if expr := provider.Spec.CommitStatusTargetURLExpr; expr != "" {
+		target, err := newCommitStatus(ctx, expr, event, alert, provider)
+		if err != nil {
+			return commitStatus{}, fmt.Errorf("failed to evaluate the spec.commitStatusTargetURLExpr CEL expression for the event: %w", err)
+		}
+		if target != "" {
+			u, err := url.Parse(target)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+				return commitStatus{}, errors.New("spec.commitStatusTargetURLExpr must return an absolute HTTP or HTTPS URL without user information")
+			}
+			status.targetURL = target
+		}
+	}
+
+	return status, nil
 }
 
 // extractAuthFromSecret processes notification-controller specific keys (address, proxy, headers)
@@ -513,7 +530,7 @@ func extractAuthFromSecret(ctx context.Context, secret *corev1.Secret) ([]notifi
 // prepareNotifier resolves authentication, proxy settings and TLS configuration.
 // Notifier construction is deferred until dispatch under the provider timeout.
 func (s *EventServer) prepareNotifier(ctx context.Context, provider *apiv1.Provider,
-	commitStatus string, alertMetadata metav1.ObjectMeta) (_ *notificationParams, err error) {
+	status commitStatus, alertMetadata metav1.ObjectMeta) (_ *notificationParams, err error) {
 	params := &notificationParams{provider: provider, timeout: provider.GetTimeout()}
 	defer func() {
 		if err != nil {
@@ -531,8 +548,11 @@ func (s *EventServer) prepareNotifier(ctx context.Context, provider *apiv1.Provi
 		notifier.WithProviderNamespace(provider.Namespace),
 	}
 
-	if commitStatus != "" {
-		options = append(options, notifier.WithCommitStatus(commitStatus))
+	if status.name != "" {
+		options = append(options, notifier.WithCommitStatus(status.name))
+	}
+	if status.targetURL != "" {
+		options = append(options, notifier.WithCommitStatusTargetURL(status.targetURL))
 	}
 
 	// The event key computed by eventMiddleware identifies the event across

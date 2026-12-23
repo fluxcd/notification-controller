@@ -31,6 +31,7 @@ import (
 type GitLab struct {
 	Id           string
 	CommitStatus string
+	TargetURL    string
 	Client       *gitlab.Client
 }
 
@@ -66,6 +67,7 @@ func NewGitLab(_ context.Context, opts *notifierOptions) (Interface, error) {
 	gitlab := &GitLab{
 		Id:           id,
 		CommitStatus: opts.CommitStatus,
+		TargetURL:    opts.CommitStatusTargetURL,
 		Client:       client,
 	}
 
@@ -98,6 +100,7 @@ func (g *GitLab) Post(ctx context.Context, event eventv1.Event) error {
 		Name:        id,
 		SHA:         rev,
 		Status:      string(state),
+		TargetURL:   g.TargetURL,
 		Description: desc,
 	}
 
@@ -116,6 +119,9 @@ func (g *GitLab) Post(ctx context.Context, event eventv1.Event) error {
 		Name:        &id,
 		Description: &desc,
 		State:       state,
+	}
+	if status.TargetURL != "" {
+		setOpt.TargetURL = &status.TargetURL
 	}
 	_, _, err = g.Client.Commits.SetCommitStatus(g.Id, rev, setOpt, gitlab.WithContext(ctx))
 	if err != nil {
@@ -139,7 +145,8 @@ func toGitLabState(severity string) (gitlab.BuildStateValue, error) {
 func duplicateGitlabStatus(statuses []*gitlab.CommitStatus, status *gitlab.CommitStatus) bool {
 	for _, s := range statuses {
 		if s.SHA == status.SHA {
-			if s.Status == status.Status && s.Description == status.Description && s.Name == status.Name {
+			if s.Status == status.Status && s.Description == status.Description && s.Name == status.Name &&
+				(status.TargetURL == "" || s.TargetURL == status.TargetURL) {
 				return true
 			}
 		}

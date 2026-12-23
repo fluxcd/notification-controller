@@ -2397,6 +2397,37 @@ If the `spec.commitStatusExpr` field is not specified, the notification-controll
 
 A useful tool for building and testing CEL expressions is the [CEL Playground](https://playcel.undistro.io/).
 
+#### Commit Status Target URL
+
+Set `spec.commitStatusTargetURLExpr` to link a commit status to a dashboard
+or a reconciliation details page. GitHub, GitLab, Gitea, Bitbucket Cloud,
+Bitbucket Server and Azure DevOps support this field.
+
+```yaml
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Provider
+metadata:
+  name: github-status
+  namespace: flux-system
+spec:
+  type: github
+  address: https://github.com/my-gh-org/my-gh-repo
+  secretRef:
+    name: github-token
+  commitStatusTargetURLExpr: >-
+    'https://dashboard.example.com/' + event.involvedObject.namespace +
+    '/' + event.involvedObject.name
+```
+
+The CEL expression can use `event`, `provider` and `alert` independently of
+`spec.commitStatusExpr`. Return an absolute HTTP or HTTPS URL without embedded
+credentials. If the expression fails or returns an invalid URL, Flux skips the
+status update for that event.
+
+Omit the field or return an empty string to keep the provider default.
+Bitbucket Cloud links to `https://bitbucket.org`, Bitbucket Server uses the
+provider address, and the other providers leave the link unset.
+
 ### Change Request Comments
 
 The notification-controller can post comments on pull requests / merge requests

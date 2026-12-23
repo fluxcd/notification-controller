@@ -18,6 +18,7 @@ package notifier
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,7 @@ import (
 // BitbucketServer is a notifier for BitBucket Server and Data Center.
 type BitbucketServer struct {
 	CommitStatus    string
+	TargetURL       string
 	Url             *url.URL
 	ProviderAddress string
 	Username        string
@@ -107,6 +109,7 @@ func NewBitbucketServer(_ context.Context, opts *notifierOptions) (Interface, er
 
 	return &BitbucketServer{
 		CommitStatus:    opts.CommitStatus,
+		TargetURL:       opts.CommitStatusTargetURL,
 		Url:             url,
 		ProviderAddress: opts.URL,
 		Token:           opts.Token,
@@ -207,7 +210,8 @@ func (b BitbucketServer) duplicateBitbucketServerStatus(ctx context.Context, sta
 			return false, fmt.Errorf("could not unmarshal json response body for duplicate commit status: %w", err)
 		}
 		// Do not post duplicate build status
-		if existingCommitStatus.Key == key && existingCommitStatus.State == state && existingCommitStatus.Description == desc && existingCommitStatus.Name == name {
+		if existingCommitStatus.Key == key && existingCommitStatus.State == state && existingCommitStatus.Description == desc && existingCommitStatus.Name == name &&
+			(b.TargetURL == "" || existingCommitStatus.Url == b.TargetURL) {
 			return true, nil
 		}
 	}
@@ -219,7 +223,7 @@ func (b BitbucketServer) postBuildStatus(ctx context.Context, state, name, desc,
 	j := &bbServerBuildStatusSetRequest{
 		Key:         key,
 		State:       state,
-		Url:         b.ProviderAddress,
+		Url:         cmp.Or(b.TargetURL, b.ProviderAddress),
 		Description: desc,
 		Name:        name,
 	}
